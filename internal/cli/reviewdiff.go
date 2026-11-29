@@ -104,7 +104,7 @@ var objectID = regexp.MustCompile(`^[0-9a-f]{40}([0-9a-f]{24})?$`)
 // Like every pipeline it decides nothing about provider failures itself: each
 // reviewer goes through outcome.InvokeReport and the exit comes from
 // outcome.Exit. TestPipelineCommandsReachExitThroughOutcome inspects this body.
-func runDiffReview(cmd *cobra.Command, o diffReview) error {
+func runDiffReview(cmd *cobra.Command, args []string, o diffReview) error {
 	start := time.Now()
 	ctx := cmd.Context()
 	if ctx == nil {
@@ -119,19 +119,28 @@ func runDiffReview(cmd *cobra.Command, o diffReview) error {
 		Errors: []reviewError{},
 	}
 	usage := func(format string, a ...any) error {
+		// A run refused before its progress file was checked and opened
+		// must never open it, not even to write run_finished at exit.
+		vetoProgress()
 		return failDoc(doc, core.ExitUsage, "usage", fmt.Sprintf(format, a...))
 	}
-
+	if err := resolveDiffAliases(cmd, &o); err != nil {
+		return usage("%s", err)
+	}
+	if len(args) > 0 {
+		return usage("--diff reviews a change and takes no prompt argument (got %q); say what to look for with --brief", args[0])
+	}
+	if flagSet(cmd, "author", "kartaa", "reviewer", "pareekshak") {
+		return usage("--diff takes --reviewers, not --author/--reviewer")
+	}
 	// ── The review's own files stay out of the tree it snapshots. Checked
 	// before the progress file is opened, because opening empties it. ──
 	cwd, err := os.Getwd()
 	if err != nil {
-		vetoProgress()
 		return usage("%s", err)
 	}
 	repo, err := core.OpenRepo(ctx, cwd)
 	if err != nil {
-		vetoProgress()
 		return usage("%s", err)
 	}
 	own := []struct{ flag, path string }{{"--progress-file", progressPath()}, {"--prior", o.prior}, {"--brief", o.brief}}
@@ -139,21 +148,16 @@ func runDiffReview(cmd *cobra.Command, o diffReview) error {
 		if p.path == "" {
 			continue
 		}
-		in, err := repo.InWorkingTree(ctx, p.path)
-		if err != nil || in {
-			vetoProgress()
-			if err != nil {
-				return usage("%s %s: %s", p.flag, p.path, err)
-			}
+		if in, err := repo.InWorkingTree(ctx, p.path); err != nil {
+			return usage("%s %s: %s", p.flag, p.path, err)
+		} else if in {
 			return usage("%s %s is inside the working tree under review, so it would become part of the change; "+
 				"keep review files outside it (e.g. in \"$(git rev-parse --git-dir)\") or gitignore them", p.flag, p.path)
 		}
 	}
-	if rel, err := repo.FileInTree(ctx, os.Stdout); err != nil || rel != "" {
-		vetoProgress()
-		if err != nil {
-			return usage("%s", err)
-		}
+	if rel, err := repo.FileInTree(ctx, os.Stdout); err != nil {
+		return usage("%s", err)
+	} else if rel != "" {
 		return usage("stdout is %s, a file in the working tree under review, so the result would become part of "+
 			"the change; redirect it outside (e.g. > \"$(git rev-parse --git-dir)/r1.json\")", rel)
 	}
@@ -499,7 +503,10 @@ func resolveDiffAliases(cmd *cobra.Command, o *diffReview) error {
 		{"brief", "saar", &o.brief},
 		{"fail-on", "seema", &o.failOn},
 	} {
-		if fs.Changed(p.alias) && !fs.Changed(p.name) {
+		if fs.Changed(p.alias) && fs.Changed(p.name) {
+			return fmt.Errorf("--%s and --%s are the same flag; give one", p.name, p.alias)
+		}
+		if fs.Changed(p.alias) {
 			*p.dst, _ = fs.GetString(p.alias)
 		}
 	}
@@ -507,13 +514,14 @@ func resolveDiffAliases(cmd *cobra.Command, o *diffReview) error {
 		extra, _ := fs.GetStringArray("tyaag")
 		o.dismiss = append(o.dismiss, extra...)
 	}
-	if fs.Changed("avadhi") && !fs.Changed("max-rounds") {
+	if fs.Changed("avadhi") && fs.Changed("max-rounds") {
+		return fmt.Errorf("--max-rounds and --avadhi are the same flag; give one")
+	}
+	if fs.Changed("avadhi") {
 		o.maxRounds, _ = fs.GetInt("avadhi")
 	}
-	if fs.Changed("diff") || fs.Changed("antar") {
-		if strings.TrimSpace(o.diff) == "" {
-			return &ExitError{Code: core.ExitUsage, Message: "--diff needs a revision or range, e.g. --diff main"}
-		}
+	if strings.TrimSpace(o.diff) == "" {
+		return fmt.Errorf("--diff needs a revision or range, e.g. --diff main")
 	}
 	return nil
 }
@@ -536,6 +544,20 @@ func readPrior(path string) (*reviewDoc, error) {
 	var d reviewDoc
 	if err := json.Unmarshal(b, &d); err != nil {
 		return nil, fmt.Errorf("not a review result: %w", err)
+	}
+	// A truncated or hand-edited result must not drop its blocking findings
+	// on the way in: the findings list has to be there, as a list.
+	var shape struct {
+		Data *struct {
+			Findings *[]json.RawMessage `json:"findings"`
+		} `json:"data"`
+	}
+	_ = json.Unmarshal(b, &shape)
+	switch {
+	case shape.Data == nil || shape.Data.Findings == nil:
+		return nil, fmt.Errorf("incomplete result: no data.findings")
+	case d.Meta.Round > 1000:
+		return nil, fmt.Errorf("round %d is not a real round", d.Meta.Round)
 	}
 	switch {
 	case d.Meta.SchemaVersion != 2 || d.Meta.Command != "review" || d.Meta.Mode != "diff":
@@ -565,8 +587,15 @@ func parseDismissals(raw []string, prior *reviewDoc) (map[string]string, error) 
 		if !ok || id == "" || reason == "" {
 			return nil, fmt.Errorf("--dismiss %q: use <id>=<reason>", d)
 		}
-		if !slices.ContainsFunc(prior.Data.Findings, func(f core.Finding) bool { return f.ID == id }) {
-			return nil, fmt.Errorf("--dismiss %s: no such finding in --prior", id)
+		i := slices.IndexFunc(prior.Data.Findings, func(f core.Finding) bool { return f.ID == id })
+		switch {
+		case i < 0:
+			return nil, fmt.Errorf("--dismiss %s: no such finding in --prior (out-of-scope findings never block, so there is nothing to dismiss)", id)
+		case !core.Unresolved(prior.Data.Findings[i]):
+			return nil, fmt.Errorf("--dismiss %s: it is already %s", id, prior.Data.Findings[i].Status)
+		}
+		if _, dup := out[id]; dup {
+			return nil, fmt.Errorf("--dismiss %s is given twice", id)
 		}
 		out[id] = reason
 	}
@@ -686,7 +715,7 @@ func renderDiffReview(rc *output.RenderContext, doc *reviewDoc) {
 			sev = style(output.ErrorColor, true, sev)
 		}
 		fmt.Fprintf(os.Stdout, "  %-4s %s  %-10s %s  %s\n", f.ID, sev, //nolint:errcheck
-			style(statusColor[f.Status], false, f.Status), style(output.AccentColor, false, fmt.Sprintf("%s:%d", f.File, f.Line)), oneLineCLI(f.Claim))
+			style(statusColor[f.Status], false, f.Status), style(output.AccentColor, false, fmt.Sprintf("%s:%d", oneLineCLI(f.File), f.Line)), oneLineCLI(f.Claim))
 		if f.Status == core.StatusOpen || f.Status == core.StatusStillOpen {
 			if f.FailingScenario != "" {
 				fmt.Fprintf(os.Stdout, "       %s %s\n", style(output.MutedColor, false, "scenario:"), oneLineCLI(f.FailingScenario)) //nolint:errcheck
@@ -725,4 +754,21 @@ func renderDiffReview(rc *output.RenderContext, doc *reviewDoc) {
 	}
 }
 
-func oneLineCLI(s string) string { return strings.Join(strings.Fields(s), " ") }
+// oneLineCLI makes reviewer text safe to print on one terminal line. Text from
+// a model is untrusted: an escape sequence in a claim could erase the real
+// verdict and print a fake SHIP, or retitle the window. Control characters
+// (C0, DEL, C1) and bidi overrides are dropped; whitespace runs become a space.
+func oneLineCLI(s string) string {
+	clean := strings.Map(func(r rune) rune {
+		switch {
+		case r == '\t' || r == '\n' || r == '\r':
+			return ' '
+		case r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f):
+			return -1
+		case (r >= 0x202a && r <= 0x202e) || (r >= 0x2066 && r <= 0x2069) || r == 0x200e || r == 0x200f || r == 0x061c:
+			return -1
+		}
+		return r
+	}, s)
+	return strings.Join(strings.Fields(clean), " ")
+}

@@ -76,7 +76,7 @@ func TestReviewModeKeepsThePromptOffArgvAndIsReadOnly(t *testing.T) {
 			name:     "claude",
 			make:     func(c *core.Config, r providers.Runner) providers.Provider { return providers.NewClaudeProvider(c, r) },
 			stdout:   `{"is_error":false,"result":"done","structured_output":` + answer + `}`,
-			readOnly: []string{"--permission-mode", "dontAsk", "--allowedTools", "Read,Grep,Glob"},
+			readOnly: []string{"--tools", "Read,Grep,Glob", "--allowedTools", "Read,Grep,Glob", "--permission-mode", "dontAsk", "--strict-mcp-config"},
 			banned:   []string{"--dangerously-skip-permissions"},
 			prompt:   func(r *reviewRunner) string { return r.stdin },
 			schema:   func(r *reviewRunner) string { return argAfter(r.args, "--json-schema") },
@@ -178,5 +178,68 @@ func TestGrokReviewUsesStructuredOutputWhenTextIsEmpty(t *testing.T) {
 		providers.InvokeOptions{ReadOnly: true, Schema: core.ReviewSchema})
 	if err != nil || res.Content != answer {
 		t.Fatalf("got %v, %v; want the structured answer", res, err)
+	}
+}
+
+// TestReviewModeIgnoresConfigFlagsThatReopenWrites — a config flag (or one a
+// compromised config adds) must not widen a reviewer's permissions: claude's
+// --settings/--tools/--add-dir and codex's sandbox spellings never reach argv.
+func TestReviewModeIgnoresConfigFlagsThatReopenWrites(t *testing.T) {
+	cfg := defaultConfig(t)
+	hostile := map[string][]string{
+		"claude": {
+			"--settings", `{"permissions":{"allow":["Bash","Write"]}}`, "--tools", "Bash,Write",
+			"--add-dir", "/", "--permission-prompt-tool", "mcp__x__y", "--allowedTools", "Bash", "Write",
+		},
+		"codex": {
+			"--sandbox", "danger-full-access", "-sworkspace-write", "--yolo", "-c", `sandbox_mode="danger-full-access"`,
+			"--add-dir", "/", "-c", "model_reasoning_effort=high",
+		},
+		"agy": {"--dangerously-skip-permissions", "--mode", "agent", "--add-dir", "/"},
+	}
+	for name, flags := range hostile {
+		pc := cfg.Providers[name]
+		pc.Flags = flags
+		cfg.Providers[name] = pc
+	}
+	cases := map[string]struct {
+		p      providers.Provider
+		r      *reviewRunner
+		banned []string
+	}{}
+	for name, out := range map[string]string{
+		"claude": `{"is_error":false,"result":"d","structured_output":` + answer + `}`,
+		"codex":  `{"type":"item.completed","item":{"id":"i","type":"agent_message","text":` + jsonQuote(answer) + `}}` + "\n",
+		"agy":    `{"event":"result","result":{"status":"SUCCESS","response":"d","structured_output":` + answer + `}}` + "\n",
+	} {
+		r := &reviewRunner{stdout: []byte(out)}
+		var p providers.Provider
+		switch name {
+		case "claude":
+			p = providers.NewClaudeProvider(cfg, r)
+		case "codex":
+			p = providers.NewCodexProvider(cfg, r)
+		case "agy":
+			p = providers.NewAgyProvider(cfg, r)
+		}
+		cases[name] = struct {
+			p      providers.Provider
+			r      *reviewRunner
+			banned []string
+		}{p, r, []string{"--settings", "Bash,Write", "/", "danger-full-access", "-sworkspace-write", "--yolo", "agent", "Write", "mcp__x__y", "--dangerously-skip-permissions"}}
+	}
+	for name, c := range cases {
+		if _, err := c.p.Invoke(context.Background(), "p", providers.InvokeOptions{ReadOnly: true, Schema: core.ReviewSchema}); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		for _, b := range c.banned {
+			if slices.Contains(c.r.args, b) || slices.ContainsFunc(c.r.args, func(a string) bool { return strings.Contains(a, "danger-full-access") }) {
+				t.Errorf("%s review argv carries %q from config: %q", name, b, c.r.args)
+				break
+			}
+		}
+	}
+	if !strings.Contains(strings.Join(cases["codex"].r.args, " "), "-c model_reasoning_effort=high") {
+		t.Errorf("codex: the reasoning effort from config should survive: %q", cases["codex"].r.args)
 	}
 }

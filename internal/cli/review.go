@@ -73,7 +73,7 @@ round cap reached, 3 no reviewer usable, 4 timeout, 5 a reviewer failed or the
 working tree changed, 6 config error`,
 		Args: func(cmd *cobra.Command, args []string) error {
 			if flagSet(cmd, "diff", "antar") {
-				return usageArgs(cobra.NoArgs)(cmd, args)
+				return nil // runDiffReview refuses a prompt with a message of its own
 			}
 			return usageArgs(cobra.ExactArgs(1))(cmd, args)
 		},
@@ -82,14 +82,8 @@ working tree changed, 6 config error`,
 			if flagSet(cmd, "diff", "antar") {
 				// Diff mode opens the progress file itself, after checking it
 				// is not inside the working tree under review.
-				if err := resolveDiffAliases(cmd, &dr); err != nil {
-					return err
-				}
-				if flagSet(cmd, "author", "kartaa", "reviewer", "pareekshak") {
-					return &ExitError{Code: core.ExitUsage, Message: "--diff takes --reviewers, not --author/--reviewer"}
-				}
 				dr.model = model
-				return runDiffReview(cmd, dr)
+				return runDiffReview(cmd, args, dr)
 			}
 			if err := startProgress(cmd); err != nil {
 				return err

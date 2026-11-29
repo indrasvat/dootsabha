@@ -38,7 +38,17 @@ type runConfig struct {
 	env         []string
 	dir         string
 	stdin       []byte
+	reapGroup   bool
 	gracePeriod time.Duration
+}
+
+// WithReapGroup kills the child's whole process group as soon as the child
+// exits. A review checks the working tree right after its reviewers return, so
+// a background process a reviewer left behind must not write after that check.
+func WithReapGroup() RunOption {
+	return func(c *runConfig) {
+		c.reapGroup = true
+	}
 }
 
 // WithStdin sends data to the subprocess's stdin. Used to keep a prompt (and
@@ -258,6 +268,11 @@ func (r *SubprocessRunner) Run(ctx context.Context, binary string, args []string
 
 	select {
 	case err := <-waitCh:
+		if cfg.reapGroup {
+			// The leader is gone; anything it left in its group dies with it,
+			// so nothing writes after the caller has checked the result.
+			_ = syscall.Kill(-pgid, syscall.SIGKILL)
+		}
 		drain()
 		elapsed := time.Since(start)
 		exitCode := exitCodeFromErr(err)

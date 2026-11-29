@@ -214,6 +214,29 @@ DOT='{"severity":"P0","file":"./bank.go","line":4,"claim":"c","failing_scenario"
 MOCK_CODEX_REVIEW=$(answer "$DOT") run dotpath --diff main --reviewers codex
 check "a finding on ./bank.go is bank.go: in scope, verdict FIX" '[ "$(q dotpath .data.verdict)" = FIX ] && [ "$(q dotpath .data.findings[0].file)" = bank.go ]'
 
+# Adversarial-pass findings, each pinned.
+fixture adv
+MOCK_CODEX_REVIEW=$(answer "$P0") run adv1 --diff main --reviewers codex
+jq 'del(.data)' "$OUT/adv1.json" > "$W/nodata.json"
+run nodata --diff main --prior "$W/nodata.json"
+check "a --prior with no data.findings: exit 2 (its blockers must not vanish)" '[ "$(rc nodata)" = 2 ]'
+run both --diff main --antar HEAD --reviewers codex
+check "a flag and its alias together: exit 2, one v2 document" '[ "$(rc both)" = 2 ] && [ "$(q both .meta.schema_version)" = 2 ]'
+run prompt-arg --diff main "look at bank.go" --reviewers codex
+check "a prompt argument with --diff: exit 2, says so, v2 document" \
+  '[ "$(rc prompt-arg)" = 2 ] && grep -q "takes no prompt argument" "$OUT/prompt-arg.err" && [ "$(q prompt-arg .meta.mode)" = diff ]'
+printf '\n// fixed\n' >> bank.go
+MOCK_CODEX_REVIEW=$(answer "" '{"id":"f1","status":"closed","evidence":"bank.go:4"}') run adv2 --diff main --prior "$OUT/adv1.json"
+cp "$OUT/adv2.json" "$W/adv2.json"
+run dismiss-closed --diff main --prior "$W/adv2.json" --dismiss "f1=not needed"
+check "the fix reached f1, so its closed vote stands" '[ "$(q adv2 '"'"'.data.findings[0].status'"'"')" = closed ]'
+check "--dismiss on a closed finding: exit 2 (closed stays closed)" '[ "$(rc dismiss-closed)" = 2 ] && grep -q "already closed" "$OUT/dismiss-closed.err"'
+MOCK_CODEX_DELAY=3 run scoped --diff main --reviewers codex --timeout 1s
+check "a timeout names its budget in errors[].scope" '[ "$(q scoped '"'"'.errors[0].scope'"'"')" = invocation ]'
+EVIL='{"severity":"P0","file":"bank.go","line":4,"claim":"real\u001b[2K\u001b]0;pwned\u0007 bug","failing_scenario":"s","fix":"f"}'
+set +e; MOCK_CODEX_REVIEW=$(answer "$EVIL") "$BINARY" review --diff main --reviewers codex > "$OUT/esc.txt" 2>/dev/null; set -e
+check "text mode strips a reviewer's terminal escapes" '! grep -q "$(printf "\033")" "$OUT/esc.txt" && ! grep -q "$(printf "\007")" "$OUT/esc.txt" && grep -q "real" "$OUT/esc.txt"'
+
 echo
 echo "review --diff: $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]

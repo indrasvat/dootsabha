@@ -75,11 +75,11 @@ func (p *CodexProvider) Invoke(ctx context.Context, prompt string, opts InvokeOp
 	}
 	var runOpts []core.RunOption
 	if opts.ReadOnly {
-		// Config's sandbox (danger-full-access by default) gives way to
-		// read-only; codex rejects a repeated --sandbox, so it is removed.
-		flags = dropFlags(flags, []string{"--sandbox", "-s", "--output-schema"},
-			[]string{"--dangerously-bypass-approvals-and-sandbox", "--full-auto"})
-		args = append(args, "--sandbox", "read-only")
+		// The argv is fixed apart from the reasoning effort: a config flag
+		// could otherwise widen the sandbox (danger-full-access is the
+		// default, `-c sandbox_mode=…` another spelling) or add a writable dir.
+		flags = codexReviewFlags(flags)
+		args = append(args, "--sandbox", "read-only", "--ephemeral", "--skip-git-repo-check")
 	}
 	args = append(args, flags...)
 	if opts.Schema != nil {
@@ -93,7 +93,7 @@ func (p *CodexProvider) Invoke(ctx context.Context, prompt string, opts InvokeOp
 	if opts.ReadOnly {
 		// "-" reads the prompt from stdin, keeping it (and the diff) out of ps.
 		args = append(args, "-")
-		runOpts = append(runOpts, core.WithStdin([]byte(prompt)))
+		runOpts = append(runOpts, core.WithStdin([]byte(prompt)), core.WithReapGroup())
 	} else {
 		args = append(args, prompt)
 	}
@@ -208,6 +208,18 @@ func parseCodexJSONL(data []byte) (agentMsg string, usage *codexUsage, err error
 		return "", usage, fmt.Errorf("%s", fatalErr)
 	}
 	return agentMsg, usage, nil
+}
+
+// codexReviewFlags keeps only `-c model_reasoning_effort=…` from config flags.
+func codexReviewFlags(flags []string) []string {
+	var out []string
+	for i := 0; i < len(flags); i++ {
+		if flags[i] == "-c" && i+1 < len(flags) && strings.HasPrefix(flags[i+1], "model_reasoning_effort=") {
+			out = append(out, "-c", flags[i+1])
+			i++
+		}
+	}
+	return out
 }
 
 func stripCodexModelFlags(flags []string) []string {

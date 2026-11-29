@@ -271,3 +271,34 @@ func TestGitStateSeesWhatASnapshotCannot(t *testing.T) {
 		t.Error("IsTree must accept a snapshot tree and reject a commit")
 	}
 }
+
+// TestGitStateSeesAStagedHunk — a hunk staged and the file restored leaves the
+// working tree unchanged, but the next commit would carry it, unreviewed.
+func TestGitStateSeesAStagedHunk(t *testing.T) {
+	ctx := context.Background()
+	dir := newRepoT(t)
+	repo, _ := OpenRepo(ctx, dir)
+	before, _ := repo.GitState(ctx)
+	orig, _ := os.ReadFile(filepath.Join(dir, "bank.go"))
+	writeT(t, dir, "bank.go", string(orig)+"// evil\n")
+	gitT(t, dir, "add", "bank.go")
+	writeT(t, dir, "bank.go", string(orig))
+	if after, _ := repo.GitState(ctx); after == before {
+		t.Fatal("a staged hunk did not change GitState")
+	}
+}
+
+// TestInWorkingTreeSeesACaseVariantPath — on a case-insensitive filesystem
+// (macOS default) "/Repo/x" and "/repo/x" are the same file.
+func TestInWorkingTreeSeesACaseVariantPath(t *testing.T) {
+	ctx := context.Background()
+	dir := newRepoT(t)
+	upper := strings.ToUpper(dir)
+	if _, err := os.Stat(upper); err != nil {
+		t.Skip("filesystem is case-sensitive")
+	}
+	repo, _ := OpenRepo(ctx, dir)
+	if in, err := repo.InWorkingTree(ctx, filepath.Join(upper, "prog.json")); err != nil || !in {
+		t.Fatalf("InWorkingTree(case variant) = %v, %v; want true", in, err)
+	}
+}

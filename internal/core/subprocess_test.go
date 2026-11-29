@@ -370,3 +370,20 @@ func TestSubprocessRunner_StdinHeldByGrandchildDoesNotHang(t *testing.T) {
 		t.Fatalf("Run took %s; a grandchild holding stdin must not block it", d)
 	}
 }
+
+// TestSubprocessRunner_WithReapGroupKillsLeftovers — a reviewer that leaves a
+// background writer behind must not write after Run returns: the review checks
+// the working tree right then.
+func TestSubprocessRunner_WithReapGroupKillsLeftovers(t *testing.T) {
+	dir := t.TempDir()
+	late := filepath.Join(dir, "late.txt")
+	script := "(sleep 1; echo late > " + late + ") & exit 0"
+	r := &SubprocessRunner{}
+	if _, err := r.Run(context.Background(), "sh", []string{"-c", script}, WithReapGroup()); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(2 * time.Second)
+	if _, err := os.Stat(late); err == nil {
+		t.Fatal("a background child wrote after Run returned; the group was not reaped")
+	}
+}

@@ -126,7 +126,11 @@ func (p *GrokProvider) Invoke(ctx context.Context, prompt string, opts InvokeOpt
 	}
 
 	slog.Debug("grok invoke", "binary", pc.Binary, "model", model, "effort", effort, "prompt_len", len(prompt))
-	res, err := p.runner.Run(ctx, pc.Binary, args, core.WithEnv(env))
+	runOpts := []core.RunOption{core.WithEnv(env)}
+	if opts.ReadOnly {
+		runOpts = append(runOpts, core.WithReapGroup())
+	}
+	res, err := p.runner.Run(ctx, pc.Binary, args, runOpts...)
 	if err != nil {
 		return nil, fmt.Errorf("grok invoke: %w", err)
 	}

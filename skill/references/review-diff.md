@@ -13,11 +13,13 @@ Contents: [Flags](#flags) · [The JSON document](#the-json-document) ·
 | `--reviewers a,b` | `--sameekshak` | `codex,grok` (round 2+: the prior round's) | Any of `claude`, `codex`, `agy`, `grok`, each once. |
 | `--brief <file>` | `--saar` | — (round 2+: the prior round's) | What the change is for and where to look. |
 | `--fail-on P0\|P1\|P2` | `--seema` | `P1` (round 2+: the prior round's) | The lowest severity that blocks. |
-| `--dismiss <id>=<reason>` | `--tyaag` | — | Rejects a prior finding. Repeatable; needs `--prior`. |
+| `--dismiss <id>=<reason>` | `--tyaag` | — | Rejects an open prior finding. Repeatable; needs `--prior`. A closed, dismissed or out-of-scope id exits 2. |
 | `--max-rounds N` | `--avadhi` | `5` (round 2+: the prior round's) | A round past N exits 2 without calling an agent. |
 | `--model`, `--timeout`, `--session-timeout`, `--progress-file` | | | As for every command. |
 
-`--diff` cannot be combined with a prompt argument or with `--author`/`--reviewer`.
+`--diff` cannot be combined with a prompt argument or with `--author`/`--reviewer`,
+and a flag cannot be given together with its alias. Write each round's result to a
+new file: `--prior r1.json > r1.json` empties the prior before it is read.
 The diff sent in one round is capped at 256 KiB; over that, the command exits 2
 and states the size. Narrow `--diff`, or review in parts.
 
@@ -61,7 +63,8 @@ and states the size. Narrow `--diff`, or review in parts.
   `config`) means no reviewer ran, and such a document is refused as `--prior`.
 - `findings[]` holds every finding still tracked, from all rounds, in id order.
   dootsabha sets `id`, `anchor` (the flagged line's text, or `null` when it is too
-  generic to identify code), `raised_by`, `status`, `round_raised` and `votes`.
+  generic to identify code), `raised_by`, `status`, `round_raised`, `votes`, and
+  `dismiss_reason` (present only on a dismissed finding).
 - `reviewers[].notes` is free text from each reviewer. It never affects the verdict.
 - `reviewers[].parse` is `ok`, `failed` (no answer in the schema, even after one
   repair call; `raw_text` holds what it said) or `not_run`.
@@ -100,14 +103,18 @@ moves them through the change since the last.
 | Agent | How it is kept read-only | How the prompt travels |
 |---|---|---|
 | codex | `--sandbox read-only` | stdin |
-| claude | `--permission-mode dontAsk --allowedTools Read,Grep,Glob` | stdin |
+| claude | `--tools Read,Grep,Glob` (no other tool exists), `--permission-mode dontAsk`, `--strict-mcp-config` | stdin |
 | grok | `--sandbox read-only` (allows temp-dir writes by design) | a private temp file |
 | agy | runs in an empty scratch directory (agy has no enforced read-only mode) | stdin, as a stream-json event |
 
 The diff is in the prompt, so no agent needs tools to see it. The prompt never
-appears in argv, where any local user could read it with `ps`. Every reviewer is
-covered by the tree check: the working tree, and git's HEAD, refs, config,
-hooks and info files, before and after the run. Any difference sets
+appears in argv, where any local user could read it with `ps`. In review mode a
+reviewer's argv is fixed: flags from your config are not passed (codex keeps its
+reasoning effort), so no config can widen what a reviewer may do. Anything a
+reviewer leaves running is killed when it returns. Every reviewer is covered by
+the tree check: the working tree, the index (a staged hunk would land in your
+next commit), and git's HEAD, refs, config, hooks and info files, before and
+after the run. Any difference sets
 `meta.tree_changed`, adds a `tree_check` error, and makes the verdict
 `INCOMPLETE` or `FIX`, never `SHIP`. dootsabha runs its own git commands with
 hooks disabled.

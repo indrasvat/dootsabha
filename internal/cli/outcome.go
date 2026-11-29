@@ -103,6 +103,11 @@ func (o *Outcome) InvokeReport(prov providers.Provider, name, prompt string, opt
 			r, err = prov.Invoke(ctx, p, opts)
 			return err
 		})
+		if callErr != nil {
+			// Carries the scope to the caller's errors[] entry, as the engine's
+			// results carry it for council.
+			callErr = &scopedError{scope: scope, err: callErr}
+		}
 		return r, scope, callErr
 	}
 

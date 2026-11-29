@@ -214,10 +214,6 @@ func (p *AgyProvider) Invoke(ctx context.Context, prompt string, opts InvokeOpti
 	}, nil
 }
 
-// agyReviewPinned are flags review mode sets itself, so config cannot repeat
-// them (agy's flag package is last-wins) or reopen auto-approval.
-var agyReviewPinned = []string{"mode", "input-format", "json-schema", "dangerously-skip-permissions"}
-
 // invokeReview runs agy for a review: the prompt as one stream-json event on
 // stdin, --mode plan, the schema from a file, and the answer from the result
 // event. Verified on agy 1.5.18: `--print=` must be attached, or --print takes
@@ -235,14 +231,11 @@ func (p *AgyProvider) invokeReview(ctx context.Context, pc core.ProviderConfig, 
 		return nil, fmt.Errorf("agy invoke: %w", err)
 	}
 	args := []string{"--print=", "--mode", "plan", "--input-format", "stream-json", "--output-format", "stream-json"}
-	conditional := append([]string{}, agyReviewPinned...)
 	if model != "" {
 		args = append(args, "--model", model)
-		conditional = append(conditional, "model")
 	}
 	if pt := agyPrintTimeout(ctx); pt != "" {
 		args = append(args, "--print-timeout", pt)
-		conditional = append(conditional, "print-timeout")
 	}
 	if opts.Schema != nil {
 		path, cleanup, err := privateFile("agy-schema", opts.Schema)
@@ -252,7 +245,7 @@ func (p *AgyProvider) invokeReview(ctx context.Context, pc core.ProviderConfig, 
 		defer cleanup()
 		args = append(args, "--json-schema", path)
 	}
-	args = append(args, stripAgyPinnedFlags(pc.Flags, conditional...)...)
+	// No config flags: one could reopen auto-approval or change the mode.
 
 	slog.Debug("agy review invoke", "binary", pc.Binary, "model", model, "prompt_len", len(prompt))
 	scratch, err := os.MkdirTemp("", "dootsabha-agy-review-")
@@ -260,7 +253,7 @@ func (p *AgyProvider) invokeReview(ctx context.Context, pc core.ProviderConfig, 
 		return nil, fmt.Errorf("agy invoke: %w", err)
 	}
 	defer os.RemoveAll(scratch) //nolint:errcheck
-	res, err := p.runner.Run(ctx, pc.Binary, args, core.WithStdin(append(event, '\n')), core.WithDir(scratch))
+	res, err := p.runner.Run(ctx, pc.Binary, args, core.WithStdin(append(event, '\n')), core.WithDir(scratch), core.WithReapGroup())
 	if err != nil {
 		return nil, fmt.Errorf("agy invoke: %w", err)
 	}

@@ -72,7 +72,8 @@ jq -r '.data.findings[] | select(.status=="open" or .status=="still_open") | "\(
 
 ## 3. Re-check fixes: `--prior`
 
-Fix the findings (commit or not), then pass the last round's result:
+Fix the findings (commit or not; with an `A..B` range, commit them), then pass
+the last round's result:
 
 ```bash
 dootsabha review --diff main --prior "$R/r1.json" --json > "$R/r2.json"

@@ -64,14 +64,20 @@ func (p *ClaudeProvider) Invoke(ctx context.Context, prompt string, opts InvokeO
 		// -p with no prompt reads it from stdin. dontAsk refuses every tool not
 		// allowed below, so Edit, Write and Bash are refused rather than asked
 		// about (plan mode also blocks writes, but returns a plan).
+		//
+		// The argv is fixed: no config flag reaches it. --settings, --add-dir
+		// or a permission tool from config, or allow rules in any settings file
+		// (the reviewed repo's own .claude/settings.json included), could
+		// otherwise reopen Bash or Write. --tools removes every other built-in
+		// tool outright, so no allow rule can grant one; --strict-mcp-config
+		// loads no MCP server, so no MCP tool exists either.
 		args = []string{
 			"-p", "--output-format", "json",
-			"--permission-mode", "dontAsk", "--allowedTools", "Read,Grep,Glob",
+			"--tools", "Read,Grep,Glob", "--allowedTools", "Read,Grep,Glob",
+			"--permission-mode", "dontAsk", "--strict-mcp-config", "--no-session-persistence",
 		}
-		flags = dropFlags(flags,
-			[]string{"--permission-mode", "--allowedTools", "--allowed-tools", "--json-schema"},
-			[]string{"--dangerously-skip-permissions", "--allow-dangerously-skip-permissions"})
-		runOpts = append(runOpts, core.WithStdin([]byte(prompt)))
+		flags = nil
+		runOpts = append(runOpts, core.WithStdin([]byte(prompt)), core.WithReapGroup())
 	} else {
 		args = []string{"-p", prompt, "--output-format", "json"}
 	}

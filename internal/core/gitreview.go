@@ -245,6 +245,13 @@ func (r *Repo) GitState(ctx context.Context) (string, error) {
 		return "", err
 	}
 	b.WriteString(refs)
+	// The real index: a staged hunk is in the next commit, unreviewed. Reading
+	// it with ls-files writes nothing (write-tree would fail mid-merge).
+	index, err := r.git(ctx, nil, "ls-files", "--stage", "-z")
+	if err != nil {
+		return "", err
+	}
+	b.WriteString(index)
 	for _, p := range []string{"config", "config.worktree", "info/attributes", "info/exclude", "hooks"} {
 		// Resolved without gitBase: its core.hooksPath=/dev/null would make
 		// --git-path hooks answer /dev/null, hiding the real hooks directory.
@@ -333,14 +340,35 @@ func (r *Repo) InWorkingTree(ctx context.Context, path string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
+	rootInfo, err := os.Stat(r.Root)
+	if err != nil {
+		return false, err
+	}
+	// Walk up from the path, comparing each existing ancestor with the root by
+	// inode rather than by name: a case-insensitive filesystem, a symlink or
+	// a ".." in the path all spell the same directory differently.
 	abs = ResolveExisting(abs)
-	rel, err := filepath.Rel(ResolveExisting(r.Root), abs)
-	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+	var below []string // components between the root and the path
+	inside := false
+	for dir := abs; ; {
+		if fi, err := os.Stat(dir); err == nil && os.SameFile(fi, rootInfo) {
+			inside = true
+			break
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			break
+		}
+		below = append([]string{filepath.Base(dir)}, below...)
+		dir = parent
+	}
+	if !inside || len(below) == 0 {
 		return false, nil
 	}
-	if rel == ".git" || strings.HasPrefix(rel, ".git"+string(filepath.Separator)) {
+	if strings.EqualFold(below[0], ".git") {
 		return false, nil
 	}
+	rel := filepath.Join(below...)
 	// check-ignore exits 0 when the path is ignored, 1 when it is not.
 	cmd := exec.CommandContext(ctx, "git", "check-ignore", "-q", "--", rel)
 	cmd.Dir = r.Root
