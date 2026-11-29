@@ -9,6 +9,7 @@ import (
 	"go/token"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -69,15 +70,20 @@ func TestOutcomeConsumesEveryResultError(t *testing.T) {
 // write `&ExitError{Code: 5}` and the code ban stops seeing it. A guard that
 // can be evaded by renaming a variable is decoration.
 
-// runEBody returns the body of a command file's RunE, which is where the exit
-// decision is made. Rendering helpers elsewhere in the file are not subject to
-// these rules — they legitimately return nil.
-func runEBody(t *testing.T, file string) (*ast.FuncLit, *token.FileSet) {
+// runEBody returns the body where a pipeline makes its exit decision: the
+// command's RunE, or — for a pipeline that RunE hands off to, like
+// runDiffReview — the run* function that takes the budget. Rendering helpers
+// elsewhere in the file are not subject to these rules; they legitimately
+// return nil.
+func runEBody(t *testing.T, file string) (ast.Node, *token.FileSet) {
 	t.Helper()
 	fset := token.NewFileSet()
 	f, err := parser.ParseFile(fset, file, nil, parser.SkipObjectResolution)
 	if err != nil {
 		t.Fatalf("parse %s: %v", file, err)
+	}
+	if fn := budgetedRunFunc(f); fn != nil {
+		return fn.Body, fset
 	}
 	var runE *ast.FuncLit
 	ast.Inspect(f, func(n ast.Node) bool {
@@ -96,6 +102,31 @@ func runEBody(t *testing.T, file string) (*ast.FuncLit, *token.FileSet) {
 		t.Fatalf("%s has no RunE — the detector matched a file it should not have", file)
 	}
 	return runE, fset
+}
+
+// budgetedRunFunc returns a top-level run* function that calls newBudget: a
+// pipeline body that lives outside RunE. Without this, moving a pipeline into
+// its own function would quietly take it out from under every guard here.
+func budgetedRunFunc(f *ast.File) *ast.FuncDecl {
+	for _, d := range f.Decls {
+		fn, ok := d.(*ast.FuncDecl)
+		if !ok || fn.Body == nil || !strings.HasPrefix(fn.Name.Name, "run") {
+			continue
+		}
+		found := false
+		ast.Inspect(fn.Body, func(n ast.Node) bool {
+			if c, ok := n.(*ast.CallExpr); ok {
+				if id, ok := c.Fun.(*ast.Ident); ok && id.Name == "newBudget" {
+					found = true
+				}
+			}
+			return !found
+		})
+		if found {
+			return fn
+		}
+	}
+	return nil
 }
 
 // TestPipelineCommandsReachExitThroughOutcome — a pipeline command may not
@@ -245,7 +276,7 @@ func pipelineCommandFiles(t *testing.T) []string {
 			}
 			return true
 		})
-		if hasRunE && takesBudget {
+		if (hasRunE && takesBudget) || budgetedRunFunc(f) != nil {
 			files = append(files, file)
 		}
 	}
@@ -412,5 +443,14 @@ func TestOutcomeAccumulatesAcrossRounds(t *testing.T) {
 
 	if got := exitCodeOf(t, o.Exit("x")); got != core.ExitTimeout {
 		t.Errorf("Exit() = %d, want %d — round 1's timeout was erased", got, core.ExitTimeout)
+	}
+}
+
+// TestPipelineDetectorSeesHandOffPipelines — review --diff's pipeline lives in
+// runDiffReview, outside any RunE. If the detector stops seeing it, every guard
+// above silently stops covering it.
+func TestPipelineDetectorSeesHandOffPipelines(t *testing.T) {
+	if !slices.Contains(pipelineCommandFiles(t), "reviewdiff.go") {
+		t.Fatal("reviewdiff.go is not treated as a pipeline; the outcome guards do not cover review --diff")
 	}
 }

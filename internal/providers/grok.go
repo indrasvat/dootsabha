@@ -88,8 +88,19 @@ func (p *GrokProvider) Invoke(ctx context.Context, prompt string, opts InvokeOpt
 	effort, rest := extractGrokEffort(pc.Flags)
 	rest = stripPinnedFlags(rest)
 
+	// grok is always sandboxed read-only, so review mode only moves the prompt
+	// off argv: into a private file grok opens itself.
+	promptArgs := []string{"-p", prompt}
+	if opts.ReadOnly {
+		path, cleanup, err := privateFile("grok-prompt", []byte(prompt))
+		if err != nil {
+			return nil, fmt.Errorf("grok invoke: %w", err)
+		}
+		defer cleanup()
+		promptArgs = []string{"--prompt-file", path}
+	}
 	args := []string{
-		"-p", prompt,
+		promptArgs[0], promptArgs[1],
 		"--output-format", grokOutputFormat,
 		"-m", model,
 		"--reasoning-effort", effort,
@@ -102,6 +113,10 @@ func (p *GrokProvider) Invoke(ctx context.Context, prompt string, opts InvokeOpt
 	}
 	if opts.MaxTurns > 0 {
 		args = append(args, "--max-turns", strconv.Itoa(opts.MaxTurns))
+	}
+	if opts.Schema != nil {
+		args = append(args, "--json-schema", string(opts.Schema))
+		rest = dropFlags(rest, []string{"--json-schema"}, nil)
 	}
 	args = append(args, rest...)
 
@@ -138,8 +153,12 @@ func (p *GrokProvider) Invoke(ctx context.Context, prompt string, opts InvokeOpt
 		return nil, fmt.Errorf("grok invoke: empty response")
 	}
 
+	content := last.Result
+	if opts.Schema != nil && hasJSON(last.StructuredOutput) {
+		content = string(last.StructuredOutput)
+	}
 	result := &ProviderResult{
-		Content:   last.Result,
+		Content:   content,
 		Duration:  res.Duration,
 		CostUSD:   last.TotalCostUSD,
 		TokensIn:  last.Usage.InputTokens,
@@ -219,6 +238,9 @@ type grokResult struct {
 	Usage        grokUsage                 `json:"usage"`
 	ModelUsage   map[string]grokModelUsage `json:"modelUsage"`
 	Errors       []string                  `json:"errors"`
+	// StructuredOutput is the --json-schema answer. snake_case here; grok's
+	// `--output-format json` spells it structuredOutput (verified on 1.0.92).
+	StructuredOutput json.RawMessage `json:"structured_output"`
 }
 
 // errorMessage renders the failure text for an is_error result, falling back to

@@ -1,0 +1,166 @@
+#!/usr/bin/env bash
+# check() evals its single-quoted condition at check time, on purpose.
+# shellcheck disable=SC2016
+# L5: review --diff / --prior contract with mock providers (issue #44).
+# Each case builds a fixture repo, runs the real binary, and checks the JSON
+# document and exit code an agent would branch on.
+set -euo pipefail
+
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+BINARY="$ROOT/bin/dootsabha"
+MOCK_DIR="$ROOT/testdata/mock-providers"
+export DOOTSABHA_PROVIDERS_CLAUDE_BINARY="$MOCK_DIR/mock-claude"
+export DOOTSABHA_PROVIDERS_CODEX_BINARY="$MOCK_DIR/mock-codex"
+export DOOTSABHA_PROVIDERS_AGY_BINARY="$MOCK_DIR/mock-agy"
+export DOOTSABHA_PROVIDERS_GROK_BINARY="$MOCK_DIR/mock-grok"
+
+PASS=0 FAIL=0
+pass() { printf '  \033[32m✓\033[0m %s\n' "$1"; PASS=$((PASS + 1)); }
+fail() { printf '  \033[31m✗ %s\033[0m\n' "$1"; FAIL=$((FAIL + 1)); }
+check() { if eval "$2"; then pass "$1"; else fail "$1"; fi; }
+
+W=$(mktemp -d)
+trap 'rm -rf "$W"' EXIT
+OUT="$W/out"
+mkdir -p "$OUT"
+
+P0='{"severity":"P0","file":"bank.go","line":4,"claim":"Withdraw error discarded","failing_scenario":"balance 10, amt 20: the destination is credited anyway","fix":"return the error"}'
+P1='{"severity":"P1","file":"bank.go","line":5,"claim":"negative amt not rejected","failing_scenario":"amt -5 moves money backwards","fix":"reject amt <= 0"}'
+answer() { printf '{"findings":[%s],"prior":[%s],"notes":"%s"}' "$1" "${2:-}" "${3:-}"; }
+
+# fixture: base commit, then an uncommitted change with a planted P0 and P1.
+fixture() {
+  local r="$W/repo-$1"
+  mkdir -p "$r" && cd "$r"
+  git init -q -b main
+  printf 'package bank\n\nfunc Transfer(from, to *Account, amt int) error {\n\treturn nil\n}\n' > bank.go
+  git add bank.go && git -c user.name=t -c user.email=t@t commit -qm base
+  printf 'package bank\n\nfunc Transfer(from, to *Account, amt int) error {\n\t_ = from.Withdraw(amt)\n\tto.Balance += amt\n\treturn nil\n}\n' > bank.go
+}
+
+# run <name> <args...>: run the binary in --json mode, recording exit code and document.
+run() {
+  local name=$1; shift
+  set +e
+  "$BINARY" review "$@" --json > "$OUT/$name.json" 2> "$OUT/$name.err"
+  echo $? > "$OUT/$name.rc"
+  set -e
+}
+rc() { cat "$OUT/$1.rc"; }
+q() { jq -r "$2" "$OUT/$1.json"; }
+onedoc() { python3 -c 'import json,sys; json.loads(open(sys.argv[1]).read())' "$OUT/$1.json" 2>/dev/null; }
+
+echo "Running review --diff contract tests..."
+
+# 1. A planted P0 comes back as a finding with a host id, and the verdict is FIX.
+fixture p0
+MOCK_CODEX_REVIEW=$(answer "$P0") run p0 --diff main --reviewers codex,grok
+check "planted P0: exit 0 (a FIX verdict is a completed review)" '[ "$(rc p0)" = 0 ]'
+check "planted P0: verdict FIX" '[ "$(q p0 .data.verdict)" = FIX ]'
+check "planted P0: id f1, raised_by codex, status open" \
+  '[ "$(q p0 '"'"'.data.findings[0] | "\(.id) \(.raised_by|join(",")) \(.status) \(.anchor)"'"'"')" = "f1 codex open _ = from.Withdraw(amt)" ]'
+check "planted P0: meta is JSON v2 with a snapshot" '[ "$(q p0 .meta.schema_version)" = 2 ] && [ "$(q p0 '"'"'.meta.snapshot|length'"'"')" = 40 ]'
+check "planted P0: one JSON document" 'onedoc p0'
+
+# 2. Union: disjoint findings from two reviewers are all kept.
+fixture union
+MOCK_CODEX_REVIEW=$(answer "$P0") MOCK_GROK_REVIEW=$(answer "$P1") run union --diff main --reviewers codex,grok
+check "union: 1 + 1 findings, ids f1 f2" '[ "$(q union '"'"'[.data.findings[].id]|join(" ")'"'"')" = "f1 f2" ]'
+
+# 3. A reviewer that writes: tree_changed, exit 5, the other's findings kept.
+fixture write
+MOCK_GROK_WRITE=WROTE.txt MOCK_CODEX_REVIEW=$(answer "$P0") run write --diff main --reviewers codex,grok
+check "writer: exit 5" '[ "$(rc write)" = 5 ]'
+check "writer: meta.tree_changed true" '[ "$(q write .meta.tree_changed)" = true ]'
+check "writer: codex finding kept, verdict FIX" '[ "$(q write '"'"'.data.findings|length'"'"')" = 1 ] && [ "$(q write .data.verdict)" = FIX ]'
+
+# 4. Prose: one repair call, raw_text kept; exit 5 with another reviewer, 3 alone.
+fixture prose
+MOCK_REVIEW_LOG="$W/log-prose" MOCK_GROK_PROSE=1 MOCK_CODEX_REVIEW=$(answer "$P0") run prose --diff main --reviewers codex,grok
+check "prose: exactly one repair call (2 grok calls)" '[ "$(ls "$W/log-prose" | grep -c "^grok\..*\.prompt$")" = 2 ]'
+check "prose: second call is the repair, carrying only the answer" 'grep -q "did not match the required JSON schema" "$W/log-prose/grok.2.prompt" && ! grep -q "diff --git" "$W/log-prose/grok.2.prompt"'
+check "prose: raw_text kept, parse failed" '[ "$(q prose '"'"'.data.reviewers[]|select(.provider=="grok")|"\(.parse) \(.raw_text)"'"'"')" = "failed Looks fine to me, ship it." ]'
+check "prose + a good reviewer: exit 5" '[ "$(rc prose)" = 5 ]'
+MOCK_GROK_PROSE=1 MOCK_CODEX_PROSE=1 run prose-all --diff main --reviewers codex,grok
+check "prose from every reviewer: exit 3" '[ "$(rc prose-all)" = 3 ]'
+MOCK_GROK_PROSE=1 MOCK_GROK_REPAIR_OK=1 MOCK_GROK_REVIEW=$(answer "$P1") run repaired --diff main --reviewers grok
+check "a repair that parses counts as success: exit 0, P1 found" '[ "$(rc repaired)" = 0 ] && [ "$(q repaired .data.findings[0].severity)" = P1 ]'
+
+# 5. The diff never reaches argv (ps can read argv); the prompt still arrives.
+fixture argv
+MOCK_REVIEW_LOG="$W/log-argv" run argv --diff main --reviewers codex,claude,grok,agy
+check "argv: all four reviewers ran (exit 0)" '[ "$(rc argv)" = 0 ]'
+check "argv: no reviewer's argv holds the diff" '! grep -l "from.Withdraw" "$W"/log-argv/*.argv'
+check "argv: every reviewer got the diff in its prompt" '[ "$(grep -l "from.Withdraw" "$W"/log-argv/*.prompt | wc -l | tr -d " ")" = 4 ]'
+
+# 6-8. Round 2: statuses need evidence, the delta holds only the fix, new
+# findings off the fix lines are out of scope.
+fixture r2
+MOCK_CODEX_REVIEW=$(answer "$P0,$P1") run r2-round1 --diff main --reviewers codex,grok
+cp "$OUT/r2-round1.json" "$W/r1.json"
+# The fix: the discarded error is handled (anchor gone); the P1 line is untouched.
+printf 'package bank\n\nfunc Transfer(from, to *Account, amt int) error {\n\tif err := from.Withdraw(amt); err != nil {\n\t\treturn err\n\t}\n\tto.Balance += amt\n\treturn nil\n}\n' > bank.go
+V_CLOSED='{"id":"f1","status":"closed","evidence":"bank.go:4"},{"id":"f2","status":"closed","evidence":"claims fixed"}'
+OOS='{"severity":"P2","file":"bank.go","line":1,"claim":"package comment","failing_scenario":"s","fix":"f"}'
+MOCK_REVIEW_LOG="$W/log-r2" MOCK_CODEX_REVIEW=$(answer "$OOS" "$V_CLOSED") run r2 --diff main --prior "$W/r1.json"
+check "round 2: exit 0, round 2, reviewers carried from round 1" '[ "$(rc r2)" = 0 ] && [ "$(q r2 .meta.round)" = 2 ] && [ "$(q r2 '"'"'.meta.reviewers|join(",")'"'"')" = codex,grok ]'
+check "round 2: f1 closed (anchor removed by the fix)" '[ "$(q r2 '"'"'.data.findings[]|select(.id=="f1").status'"'"')" = closed ]'
+check "round 2: f2 still_open (model said closed, anchor untouched)" '[ "$(q r2 '"'"'.data.findings[]|select(.id=="f2").status'"'"')" = still_open ]'
+check "round 2: verdict FIX on the still-open P1" '[ "$(q r2 .data.verdict)" = FIX ]'
+check "round 2: an off-fix finding is out_of_scope, id continues at f3" '[ "$(q r2 '"'"'.data.out_of_scope[0].id'"'"')" = f3 ] && [ "$(q r2 '"'"'.data.findings|length'"'"')" = 2 ]'
+check "round 2: the uncommitted fix is in the delta" 'grep -q "+	if err := from.Withdraw(amt); err != nil {" "$W/log-r2/codex.1.prompt"'
+check "round 2: round-1 dirt is not in the delta" '! grep -q "^+	to.Balance += amt" "$W/log-r2/codex.1.prompt"'
+cp "$OUT/r2.json" "$W/r2.json"
+MOCK_CODEX_REVIEW=$(answer "") run r3 --diff main --prior "$W/r2.json" --dismiss "f2=by design: callers validate amt"
+check "round 3: an omitted id stays still_open... unless dismissed" '[ "$(q r3 '"'"'.data.findings[]|select(.id=="f2")|"\(.status) \(.dismiss_reason)"'"'"')" = "dismissed by design: callers validate amt" ]'
+check "round 3: dismissed does not block, verdict SHIP" '[ "$(q r3 .data.verdict)" = SHIP ]'
+check "round 3 with no change since round 2: no agent called" '[ "$(q r3 .meta.providers.codex)" = not_run ]'
+printf '// Package bank moves money.\n' >> bank.go # a real change, so codex runs
+MOCK_CODEX_REVIEW=$(answer "") run r3b --diff main --prior "$W/r2.json"
+check "round 3: a finding no reviewer mentions stays still_open" '[ "$(q r3b '"'"'.data.findings[]|select(.id=="f2").status'"'"')" = still_open ]'
+
+# 9. The round cap: exit 2, stopped round_cap, and no agent is called.
+jq '.meta.round = 5' "$W/r2.json" > "$W/r5.json"
+MOCK_REVIEW_LOG="$W/log-cap" run cap --diff main --prior "$W/r5.json"
+check "round cap: exit 2" '[ "$(rc cap)" = 2 ]'
+check "round cap: meta.stopped round_cap" '[ "$(q cap .meta.stopped)" = round_cap ]'
+check "round cap: no agent called" '[ ! -d "$W/log-cap" ]'
+check "round cap: one JSON document" 'onedoc cap'
+
+# 10. A diff over the cap exits 2 and says how big it is.
+fixture big
+python3 -c 'print("\n".join("line %d" % i for i in range(40000)))' > big.txt
+run big --diff main --reviewers codex
+check "diff over the cap: exit 2" '[ "$(rc big)" = 2 ]'
+check "diff over the cap: message states the size" 'grep -Eq "the diff is [0-9]+ bytes, over the 262144-byte cap" "$OUT/big.err"'
+
+# Usage errors that protect the loop.
+fixture usage
+run lineage --diff HEAD --prior "$W/r1.json"
+check "--prior from another --diff: exit 2" '[ "$(rc lineage)" = 2 ]'
+git stash -q
+run empty --diff main --reviewers codex
+git stash pop -q
+check "an empty diff: exit 2" '[ "$(rc empty)" = 2 ]'
+set +e; ( cd "$W/repo-usage" && "$BINARY" review --diff main --reviewers codex --json > r1.json 2> "$OUT/redirect.err" ); echo $? > "$OUT/redirect.rc"; set -e
+check "stdout redirected into the tree: exit 2, says why" '[ "$(rc redirect)" = 2 ] && grep -q "untracked file in the working tree" "$OUT/redirect.err"'
+rm -f "$W/repo-usage/r1.json"
+echo "the change handles Withdraw errors" > "$W/repo-usage/brief.md"
+run brief-in --diff main --reviewers codex --brief "$W/repo-usage/brief.md"
+check "--brief inside the tree: exit 2, says why" '[ "$(rc brief-in)" = 2 ] && grep -q "inside the working tree under review" "$OUT/brief-in.err"'
+rm -f "$W/repo-usage/brief.md"
+run dismiss-r1 --diff main --reviewers codex --dismiss f1=x
+check "--dismiss without --prior: exit 2" '[ "$(rc dismiss-r1)" = 2 ]'
+run mixed --diff main --author claude
+check "--diff with --author: exit 2" '[ "$(rc mixed)" = 2 ]'
+set +e; "$BINARY" review "a prompt" --prior x.json > /dev/null 2>&1; r=$?; set -e
+check "--prior without --diff: exit 2" '[ "$r" = 2 ]'
+MOCK_CODEX_DELAY=3 run slow --diff main --reviewers codex,grok --timeout 1s
+check "a reviewer timing out: exit 4, kind timeout" '[ "$(rc slow)" = 4 ] && [ "$(q slow '"'"'.errors[0].kind'"'"')" = timeout ]'
+check "a reviewer timing out: the other's answer kept, verdict INCOMPLETE" '[ "$(q slow '"'"'.meta.providers.grok'"'"')" = ok ] && [ "$(q slow .data.verdict)" = INCOMPLETE ]'
+run alias-run --antar main --sameekshak agy --seema P2
+check "Devanagari aliases drive the same review" '[ "$(rc alias-run)" = 0 ] && [ "$(q alias-run .meta.fail_on)" = P2 ] && [ "$(q alias-run '"'"'.meta.reviewers|join(",")'"'"')" = agy ]'
+
+echo
+echo "review --diff: $PASS passed, $FAIL failed"
+[ "$FAIL" -eq 0 ]

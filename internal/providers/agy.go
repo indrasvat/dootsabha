@@ -138,6 +138,9 @@ func (p *AgyProvider) Invoke(ctx context.Context, prompt string, opts InvokeOpti
 	if opts.Model != "" {
 		model = opts.Model
 	}
+	if opts.ReadOnly {
+		return p.invokeReview(ctx, pc, model, prompt, opts)
+	}
 	printTimeout := agyPrintTimeout(ctx)
 
 	// --model and --print-timeout are pinned only when दूतसभा actually emits one,
@@ -208,6 +211,104 @@ func (p *AgyProvider) Invoke(ctx context.Context, prompt string, opts InvokeOpti
 		TokensOut: agyCount(resp.Usage.OutputTokens),
 		// CostUSD stays 0 — agy reports no cost in any output format.
 	}, nil
+}
+
+// agyReviewPinned are flags review mode sets itself, so config cannot repeat
+// them (agy's flag package is last-wins) or reopen auto-approval.
+var agyReviewPinned = []string{"mode", "input-format", "json-schema", "dangerously-skip-permissions"}
+
+// invokeReview runs agy for a review: the prompt as one stream-json event on
+// stdin, --mode plan, the schema from a file, and the answer from the result
+// event. Verified on agy 1.5.18: `--print=` must be attached, or --print takes
+// the next flag as its value; the input event is
+// {"event":"user","message":{"content":…}}.
+//
+// --mode plan is only a prompt prefix in agy, not enforcement, and nothing
+// else in agy stops a write. The caller's working-tree check is the guard;
+// the diff rides in the prompt, so agy needs no tools at all.
+func (p *AgyProvider) invokeReview(ctx context.Context, pc core.ProviderConfig, model, prompt string, opts InvokeOptions) (*ProviderResult, error) {
+	event, err := json.Marshal(map[string]any{"event": "user", "message": map[string]string{"content": prompt}})
+	if err != nil {
+		return nil, fmt.Errorf("agy invoke: %w", err)
+	}
+	args := []string{"--print=", "--mode", "plan", "--input-format", "stream-json", "--output-format", "stream-json"}
+	conditional := append([]string{}, agyReviewPinned...)
+	if model != "" {
+		args = append(args, "--model", model)
+		conditional = append(conditional, "model")
+	}
+	if pt := agyPrintTimeout(ctx); pt != "" {
+		args = append(args, "--print-timeout", pt)
+		conditional = append(conditional, "print-timeout")
+	}
+	if opts.Schema != nil {
+		path, cleanup, err := privateFile("agy-schema", opts.Schema)
+		if err != nil {
+			return nil, fmt.Errorf("agy invoke: %w", err)
+		}
+		defer cleanup()
+		args = append(args, "--json-schema", path)
+	}
+	args = append(args, stripAgyPinnedFlags(pc.Flags, conditional...)...)
+
+	slog.Debug("agy review invoke", "binary", pc.Binary, "model", model, "prompt_len", len(prompt))
+	res, err := p.runner.Run(ctx, pc.Binary, args, core.WithStdin(append(event, '\n')))
+	if err != nil {
+		return nil, fmt.Errorf("agy invoke: %w", err)
+	}
+	result := parseAgyStream(res.Stdout)
+	if res.ExitCode != 0 {
+		if result != nil && strings.TrimSpace(result.Error) != "" {
+			return nil, fmt.Errorf("agy: %s", core.TruncateString(strings.TrimSpace(result.Error), agyErrorMaxBytes))
+		}
+		return nil, fmt.Errorf("agy: %s", agyFailureMessage(nil, res.Stderr, res.ExitCode))
+	}
+	if result == nil {
+		return nil, fmt.Errorf("agy invoke: no result event in stream")
+	}
+	content := strings.TrimSpace(result.Response)
+	if opts.Schema != nil && hasJSON(result.StructuredOutput) {
+		content = string(result.StructuredOutput)
+	}
+	if content == "" {
+		if msg := strings.TrimSpace(result.Error); msg != "" {
+			return nil, fmt.Errorf("agy: %s", core.TruncateString(msg, agyErrorMaxBytes))
+		}
+		return nil, fmt.Errorf("agy invoke: empty response")
+	}
+	return &ProviderResult{
+		Content:   content,
+		Duration:  res.Duration,
+		Model:     model,
+		SessionID: result.ConversationID,
+		TokensIn:  agyCount(result.Usage.InputTokens),
+		TokensOut: agyCount(result.Usage.OutputTokens),
+	}, nil
+}
+
+// agyStreamResult is the `result` of agy's final stream-json event: the print
+// envelope plus the schema'd answer.
+type agyStreamResult struct {
+	agyResponse
+	StructuredOutput json.RawMessage `json:"structured_output"`
+}
+
+// parseAgyStream returns the last result event's payload, or nil. Other events
+// (init, step_update) and malformed lines are skipped.
+func parseAgyStream(data []byte) *agyStreamResult {
+	var last *agyStreamResult
+	for line := range bytes.SplitSeq(data, []byte("\n")) {
+		var ev struct {
+			Event  string          `json:"event"`
+			Result agyStreamResult `json:"result"`
+		}
+		if json.Unmarshal(bytes.TrimSpace(line), &ev) != nil || ev.Event != "result" {
+			continue
+		}
+		r := ev.Result
+		last = &r
+	}
+	return last
 }
 
 // agyFailureMessage picks the most informative text for a non-zero exit. In JSON

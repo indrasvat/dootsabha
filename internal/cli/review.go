@@ -47,22 +47,52 @@ func newReviewCmd() *cobra.Command {
 		author   string
 		reviewer string
 		model    string
+		dr       diffReview
 	)
 
 	cmd := &cobra.Command{
-		Use:     "review <prompt>",
+		Use:     "review <prompt> | review --diff <rev|range>",
 		Aliases: []string{"sameeksha", "समीक्षा"},
-		Short:   "review (sameeksha) — Author + reviewer pipeline",
-		Long: `One agent produces output, another reviews it.
+		Short:   "review (sameeksha) — Review a diff read-only, or run author + reviewer",
+		Long: `review --diff <rev|range>: independent, read-only reviewers check a code
+change and return findings as data; dootsabha computes the verdict (SHIP, FIX or
+INCOMPLETE). --diff works like git diff: a revision compares the working tree
+(untracked files included), A..B and A...B compare commits. Round 2 onwards:
+--prior <round result> re-checks only the fix against the findings still open.
 
-समीक्षा (sameeksha) — एक एजेंट सामग्री बनाता है, दूसरा उसकी समीक्षा करता है।
+review <prompt>: one agent produces output, another reviews it.
 
-Exit codes: 0 success, 2 bad command, 3 provider failed, 4 timeout, 5 partial result, 6 config error`,
-		Args:         usageArgs(cobra.ExactArgs(1)),
+समीक्षा (sameeksha) — कोड परिवर्तन की केवल-पठन समीक्षा, या एक एजेंट बनाए और दूसरा परखे।
+
+  dootsabha review --diff main --brief brief.md --json > r1.json
+  dootsabha review --diff main --prior r1.json --json > r2.json
+
+Exit codes: 0 success (a FIX verdict is a successful review), 2 bad command or
+round cap reached, 3 no reviewer usable, 4 timeout, 5 a reviewer failed or the
+working tree changed, 6 config error`,
+		Args: func(cmd *cobra.Command, args []string) error {
+			if flagSet(cmd, "diff", "antar") {
+				return usageArgs(cobra.NoArgs)(cmd, args)
+			}
+			return usageArgs(cobra.ExactArgs(1))(cmd, args)
+		},
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if err := startProgress(cmd); err != nil {
 				return err
+			}
+			if err := resolveDiffAliases(cmd, &dr); err != nil {
+				return err
+			}
+			if flagSet(cmd, "diff", "antar") {
+				if flagSet(cmd, "author", "kartaa", "reviewer", "pareekshak") {
+					return &ExitError{Code: core.ExitUsage, Message: "--diff takes --reviewers, not --author/--reviewer"}
+				}
+				dr.model = model
+				return runDiffReview(cmd, dr)
+			}
+			if flagSet(cmd, "prior", "purva", "brief", "saar", "fail-on", "seema", "dismiss", "tyaag", "max-rounds", "avadhi", "reviewers", "sameekshak") {
+				return &ExitError{Code: core.ExitUsage, Message: "--prior, --brief, --fail-on, --dismiss, --max-rounds and --reviewers need --diff"}
 			}
 			// Resolve bilingual flag aliases (Spike 0.6 Finding 6).
 			if kartaa, _ := cmd.Flags().GetString("kartaa"); kartaa != "" && author == "" {
@@ -95,6 +125,7 @@ Exit codes: 0 success, 2 bad command, 3 provider failed, 4 timeout, 5 partial re
 			if err != nil {
 				return &ExitError{Code: core.ExitUsage, Message: err.Error()}
 			}
+			warnGrokInTempDir([]string{author, reviewer})
 
 			rc := output.NewRenderContext(os.Stdout, jsonOutput)
 			invokeOpts := providers.InvokeOptions{
@@ -166,7 +197,26 @@ Exit codes: 0 success, 2 bad command, 3 provider failed, 4 timeout, 5 partial re
 	f.StringVar(&reviewer, "reviewer", "claude", "Agent that reviews the output (claude, codex, agy, grok)")
 	f.String("pareekshak", "", "Alias for --reviewer (परीक्षक)")
 	_ = f.MarkHidden("pareekshak")
-	f.StringVar(&model, "model", "", "Override model for both agents")
+	f.StringVar(&model, "model", "", "Override model for every agent")
+
+	// review --diff
+	f.StringVar(&dr.diff, "diff", "", "Review this change read-only: a revision (vs the working tree), A..B or A...B")
+	f.String("antar", "", "Alias for --diff (अन्तर)")
+	f.StringVar(&dr.prior, "prior", "", "Result JSON of the previous round: re-check only the fix")
+	f.String("purva", "", "Alias for --prior (पूर्व)")
+	f.StringVar(&dr.reviewers, "reviewers", defaultDiffReviewers, "Comma-separated reviewers for --diff (claude, codex, agy, grok)")
+	f.String("sameekshak", "", "Alias for --reviewers (समीक्षक)")
+	f.StringVar(&dr.brief, "brief", "", "File saying what the change is meant to do and where to look")
+	f.String("saar", "", "Alias for --brief (सार)")
+	f.StringVar(&dr.failOn, "fail-on", defaultFailOn, "Lowest severity that blocks: P0, P1 or P2")
+	f.String("seema", "", "Alias for --fail-on (सीमा)")
+	f.StringArrayVar(&dr.dismiss, "dismiss", nil, "Reject a prior finding: <id>=<reason> (repeatable)")
+	f.StringArray("tyaag", nil, "Alias for --dismiss (त्याग)")
+	f.IntVar(&dr.maxRounds, "max-rounds", defaultMaxRounds, "Refuse a round past this one (exit 2, no agent called)")
+	f.Int("avadhi", 0, "Alias for --max-rounds (अवधि)")
+	for _, alias := range []string{"antar", "purva", "sameekshak", "saar", "seema", "tyaag", "avadhi"} {
+		_ = f.MarkHidden(alias)
+	}
 	addProgressFlag(cmd)
 
 	return cmd

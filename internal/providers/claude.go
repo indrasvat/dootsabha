@@ -37,6 +37,8 @@ type claudeResponse struct {
 	DurationMs   int                    `json:"duration_ms"`
 	Usage        claudeUsage            `json:"usage"`
 	ModelUsage   map[string]claudeModel `json:"modelUsage"` // empty map on error
+	// StructuredOutput is the --json-schema answer (claude 2.1.332).
+	StructuredOutput json.RawMessage `json:"structured_output"`
 }
 
 type claudeUsage struct {
@@ -55,8 +57,28 @@ type claudeModel struct {
 func (p *ClaudeProvider) Invoke(ctx context.Context, prompt string, opts InvokeOptions) (*ProviderResult, error) {
 	pc := p.providerConfig()
 
-	args := []string{"-p", prompt, "--output-format", "json"}
-	args = append(args, pc.Flags...)
+	var args []string
+	var runOpts []core.RunOption
+	flags := pc.Flags
+	if opts.ReadOnly {
+		// -p with no prompt reads it from stdin. dontAsk refuses every tool not
+		// allowed below, so Edit, Write and Bash are refused rather than asked
+		// about (plan mode also blocks writes, but returns a plan).
+		args = []string{
+			"-p", "--output-format", "json",
+			"--permission-mode", "dontAsk", "--allowedTools", "Read,Grep,Glob",
+		}
+		flags = dropFlags(flags,
+			[]string{"--permission-mode", "--allowedTools", "--allowed-tools", "--json-schema"},
+			[]string{"--dangerously-skip-permissions", "--allow-dangerously-skip-permissions"})
+		runOpts = append(runOpts, core.WithStdin([]byte(prompt)))
+	} else {
+		args = []string{"-p", prompt, "--output-format", "json"}
+	}
+	if opts.Schema != nil {
+		args = append(args, "--json-schema", string(opts.Schema))
+	}
+	args = append(args, flags...)
 
 	model := pc.Model
 	if opts.Model != "" {
@@ -66,10 +88,10 @@ func (p *ClaudeProvider) Invoke(ctx context.Context, prompt string, opts InvokeO
 		args = append(args, "--model", model)
 	}
 
-	slog.Debug("claude invoke", "binary", pc.Binary, "model", model, "prompt_len", len(prompt))
+	slog.Debug("claude invoke", "binary", pc.Binary, "model", model, "prompt_len", len(prompt), "read_only", opts.ReadOnly)
 	// No per-invocation env sanitization needed — CleanSessionEnv() is called
 	// once at startup in Execute(), so os.Environ() is already clean.
-	res, err := p.runner.Run(ctx, pc.Binary, args)
+	res, err := p.runner.Run(ctx, pc.Binary, args, runOpts...)
 	if err != nil {
 		return nil, fmt.Errorf("claude invoke: %w", err)
 	}
@@ -82,8 +104,12 @@ func (p *ClaudeProvider) Invoke(ctx context.Context, prompt string, opts InvokeO
 		return nil, fmt.Errorf("claude error: %s", resp.Result)
 	}
 
+	content := resp.Result
+	if opts.Schema != nil && hasJSON(resp.StructuredOutput) {
+		content = string(resp.StructuredOutput)
+	}
 	result := &ProviderResult{
-		Content:   resp.Result,
+		Content:   content,
 		Duration:  res.Duration,
 		CostUSD:   resp.TotalCostUSD,
 		TokensIn:  resp.Usage.InputTokens,

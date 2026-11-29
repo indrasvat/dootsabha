@@ -73,11 +73,33 @@ func (p *CodexProvider) Invoke(ctx context.Context, prompt string, opts InvokeOp
 		flags = stripCodexModelFlags(flags)
 		args = append(args, "--model", model)
 	}
+	var runOpts []core.RunOption
+	if opts.ReadOnly {
+		// Config's sandbox (danger-full-access by default) gives way to
+		// read-only; codex rejects a repeated --sandbox, so it is removed.
+		flags = dropFlags(flags, []string{"--sandbox", "-s", "--output-schema"},
+			[]string{"--dangerously-bypass-approvals-and-sandbox", "--full-auto"})
+		args = append(args, "--sandbox", "read-only")
+	}
 	args = append(args, flags...)
-	args = append(args, prompt)
+	if opts.Schema != nil {
+		path, cleanup, err := privateFile("codex-schema", opts.Schema)
+		if err != nil {
+			return nil, fmt.Errorf("codex invoke: %w", err)
+		}
+		defer cleanup()
+		args = append(args, "--output-schema", path)
+	}
+	if opts.ReadOnly {
+		// "-" reads the prompt from stdin, keeping it (and the diff) out of ps.
+		args = append(args, "-")
+		runOpts = append(runOpts, core.WithStdin([]byte(prompt)))
+	} else {
+		args = append(args, prompt)
+	}
 
-	slog.Debug("codex invoke", "binary", pc.Binary, "model", model, "prompt_len", len(prompt))
-	res, err := p.runner.Run(ctx, pc.Binary, args)
+	slog.Debug("codex invoke", "binary", pc.Binary, "model", model, "prompt_len", len(prompt), "read_only", opts.ReadOnly)
+	res, err := p.runner.Run(ctx, pc.Binary, args, runOpts...)
 	if err != nil {
 		return nil, fmt.Errorf("codex invoke: %w", err)
 	}
