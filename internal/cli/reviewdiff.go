@@ -670,6 +670,29 @@ func failDoc(doc *reviewDoc, code int, kind, msg string) error {
 }
 
 func emitReviewDoc(doc *reviewDoc) error {
+	// Every list is an array, never null: `.votes | map(…)` in a caller's jq
+	// must not die on a finding no round has voted on yet.
+	arr := func(fs []core.Finding) []core.Finding {
+		if fs == nil {
+			fs = []core.Finding{}
+		}
+		for i := range fs {
+			if fs[i].Votes == nil {
+				fs[i].Votes = []core.Vote{}
+			}
+		}
+		return fs
+	}
+	doc.Data.Findings, doc.Data.OutOfScope = arr(doc.Data.Findings), arr(doc.Data.OutOfScope)
+	if doc.Data.Reviewers == nil {
+		doc.Data.Reviewers = []reviewerEntry{}
+	}
+	if doc.Meta.Reviewers == nil {
+		doc.Meta.Reviewers = []string{}
+	}
+	if doc.Meta.BaselineReviewers == nil {
+		doc.Meta.BaselineReviewers = []string{}
+	}
 	markJSONWritten()
 	enc := json.NewEncoder(os.Stdout)
 	enc.SetIndent("", "  ")

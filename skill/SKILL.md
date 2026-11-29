@@ -96,8 +96,11 @@ dootsabha review --diff main --prior "$R/r1.json" --json > "$R/r2.json"
   and the brief carry over unless you pass them again.
 - A round where a reviewer failed doesn't count as coverage: the next round
   reviews everything since the last complete round, not only your fix.
+- Findings are a union, so two reviewers' copies of one bug are two ids. One fix
+  usually closes both; a copy left open can be dismissed as `="duplicate of f1"`.
 - **Past `--max-rounds`** dootsabha exits 2 with `.meta.stopped: "round_cap"`
-  and calls no agent. Stop reviewing; fix the remaining P0/P1 or record them.
+  and calls no agent. Every run counts, a dismiss-only round included. Stop
+  reviewing; fix the remaining P0/P1 or record them.
 
 Field-by-field detail, the status rules and the JSON shape:
 [references/review-diff.md](references/review-diff.md).

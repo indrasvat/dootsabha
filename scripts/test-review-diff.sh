@@ -63,6 +63,8 @@ check "planted P0: id f1, raised_by codex, status open" \
   '[ "$(q p0 '"'"'.data.findings[0] | "\(.id) \(.raised_by|join(",")) \(.status) \(.file):\(.line)"'"'"')" = "f1 codex open bank.go:4" ]'
 check "planted P0: meta is JSON v2 with a snapshot" '[ "$(q p0 .meta.schema_version)" = 2 ] && [ "$(q p0 '"'"'.meta.snapshot|length'"'"')" = 40 ]'
 check "planted P0: one JSON document" 'onedoc p0'
+check "every list is an array, never null (votes on a new finding included)" \
+  '[ "$(q p0 '"'"'[.data.findings, .data.out_of_scope, .data.findings[0].votes, .meta.baseline_reviewers, .errors] | map(type) | unique | join(",")'"'"')" = array ]'
 
 # 2. Union: disjoint findings from two reviewers are all kept.
 fixture union

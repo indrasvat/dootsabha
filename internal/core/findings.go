@@ -121,7 +121,7 @@ type Finding struct {
 	RaisedBy        []string `json:"raised_by"`
 	Status          string   `json:"status"`
 	RoundRaised     int      `json:"round_raised"`
-	Votes           []Vote   `json:"votes,omitempty"`
+	Votes           []Vote   `json:"votes"` // always an array, [] until a round votes
 	DismissReason   string   `json:"dismiss_reason,omitempty"`
 }
 
