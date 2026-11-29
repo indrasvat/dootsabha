@@ -123,8 +123,12 @@ after the run. Any difference sets
 `INCOMPLETE` or `FIX`, never `SHIP`. dootsabha runs its own git commands with
 hooks disabled.
 
-**Limits:** files inside a git submodule are not checked, and a change to an
-ignored file is not seen. A write is detected after the fact, not undone.
+**Limits:** files inside a git submodule are not checked, nor ignored files, nor
+branches and tags other than this checkout's (they are shared with every
+worktree, so another worktree's commit would look like a reviewer's). A write is
+detected after the fact, not undone. Closing is a heuristic: once a fix has come
+within 10 lines of a finding, a later `closed` vote closes it even if that fix
+was a nearby edit to something else.
 
 ## Errors and exit codes
 

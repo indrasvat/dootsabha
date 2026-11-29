@@ -469,18 +469,19 @@ html:not(.js) .vB .tui s{display:none}
       <div class="zero"><div><b>0</b>keys to rotate</div><div><b>0</b>gateways</div><div><b>0</b>new bills</div></div>
     </div>
     <div class="tile"><h4>Made for <span>agents</span>, not eyeballs.</h4>
-<pre class="term"><i>$</i> dootsabha review --diff main --json \
---progress-file run.ndjson &gt; r1.json</pre>
+<pre class="term"><i>$</i> R=$(git rev-parse --git-dir)  <span class="c"># results stay out of the tree</span>
+<i>$</i> dootsabha review --diff main --json \
+--progress-file $R/r1.ndjson &gt; $R/r1.json</pre>
       <div class="flow" data-anim>
         <div class="sg"><b>snapshot</b><div><span>working tree <em>read-only</em></span></div></div>
         <div class="sg"><b>review</b><div><span><i style="background:var(--codex)"></i>codex <em>ok</em></span><span><i style="background:var(--grok)"></i>grok <em>ok</em></span></div></div>
         <div class="sg"><b>tree check</b><div><span>unchanged <em>ok</em></span></div></div>
         <div class="sg res"><b>finished</b><div><span class="x0">exit 0</span><span class="bk">FIX</span><small>the run worked; the diff didn't</small></div></div>
       </div>
-<pre class="term"><span class="q">case</span> $(jq -r .data.verdict r1.json) <span class="q">in</span>
-  <span class="nn">FIX</span>)  <span class="fnn">fix</span>; dootsabha review --diff main --prior r1.json ;;
+<pre class="term"><span class="q">case</span> $(jq -r .data.verdict $R/r1.json) <span class="q">in</span>
+  <span class="nn">FIX</span>)  <span class="fnn">fix</span>; dootsabha review --diff main --prior $R/r1.json ;;
   <span class="nn">SHIP</span>) <span class="fnn">merge</span> ;;
-  <span class="nn">INCOMPLETE</span>) jq .errors r1.json ;;  <span class="c"># a reviewer failed</span>
+  <span class="nn">INCOMPLETE</span>) jq .errors $R/r1.json ;;  <span class="c"># a reviewer failed</span>
 <span class="q">esac</span></pre>
     </div>
   </div></section>

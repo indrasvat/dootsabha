@@ -336,3 +336,39 @@ func TestGitStateIgnoresOtherWorktreesRefs(t *testing.T) {
 		t.Fatal("a commit in another worktree changed this checkout's GitState")
 	}
 }
+
+// TestGitStateIsBoundedOnAHugeHooksTarget — a hooks directory symlinked to a
+// big tree (planted, or a shared hooks dir) must not make the state check read
+// everything under it: the review would hang or run out of memory.
+func TestGitStateIsBoundedOnAHugeHooksTarget(t *testing.T) {
+	ctx := context.Background()
+	dir := newRepoT(t)
+	big := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(big, "deep", "deeper"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	f, _ := os.Create(filepath.Join(big, "huge.bin"))
+	_ = f.Truncate(64 << 20) // 64 MiB, sparse
+	_ = f.Close()
+	writeT(t, filepath.Join(big, "deep", "deeper"), "nested", "x")
+	hooks := filepath.Join(dir, ".git", "hooks")
+	if err := os.RemoveAll(hooks); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(big, hooks); err != nil {
+		t.Fatal(err)
+	}
+	repo, _ := OpenRepo(ctx, dir)
+	before, err := repo.GitState(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(before) > 4<<20 {
+		t.Fatalf("GitState read %d bytes; a hooks target must be digested in bounded size", len(before))
+	}
+	// A hook file changing at the top level is still seen.
+	writeT(t, big, "pre-commit", "#!/bin/sh\n")
+	if after, _ := repo.GitState(ctx); after == before {
+		t.Fatal("a new hook in the symlinked hooks dir was not seen")
+	}
+}

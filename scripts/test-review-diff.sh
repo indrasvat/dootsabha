@@ -164,6 +164,10 @@ check "a reviewer timing out: exit 4, kind timeout" '[ "$(rc slow)" = 4 ] && [ "
 check "a reviewer timing out: the other's answer kept, verdict INCOMPLETE" '[ "$(q slow '"'"'.meta.providers.grok'"'"')" = ok ] && [ "$(q slow .data.verdict)" = INCOMPLETE ]'
 run alias-run --antar main --sameekshak agy --seema P2
 check "Devanagari aliases drive the same review" '[ "$(rc alias-run)" = 0 ] && [ "$(q alias-run .meta.fail_on)" = P2 ] && [ "$(q alias-run '"'"'.meta.reviewers|join(",")'"'"')" = agy ]'
+check "--antar records its base, so its own next round accepts it" '[ "$(q alias-run .meta.base)" = main ]'
+cp "$OUT/alias-run.json" "$W/alias1.json"
+run alias-r2 --antar main --purva "$W/alias1.json"
+check "--antar round 2 with --purva: exit 0, round 2" '[ "$(rc alias-r2)" = 0 ] && [ "$(q alias-r2 .meta.round)" = 2 ]'
 
 # Round-1 dogfood findings, each pinned (dootsabha reviewing this very change).
 fixture base

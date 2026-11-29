@@ -126,6 +126,7 @@ func runDiffReview(cmd *cobra.Command, args []string, o diffReview) error {
 	if err := resolveDiffAliases(cmd, &o); err != nil {
 		return usage("%s", err)
 	}
+	doc.Meta.Base = o.diff // --antar is only known now
 	if len(args) > 0 {
 		return usage("--diff reviews a change and takes no prompt argument (got %q); say what to look for with --brief", args[0])
 	}

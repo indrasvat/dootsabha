@@ -3,6 +3,7 @@ package core
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
@@ -268,16 +269,23 @@ func (r *Repo) GitState(ctx context.Context) (string, error) {
 		if real, err := filepath.EvalSymlinks(path); err == nil {
 			path = real
 		}
-		if err := digestPath(&b, path); err != nil {
+		if err := digestPath(&b, path, 0); err != nil {
 			return "", err
 		}
 	}
 	return b.String(), nil
 }
 
-// digestPath writes path's content (a directory: each entry's name, mode and
-// content) into b. A missing path is recorded as missing.
-func digestPath(b *strings.Builder, path string) error {
+// digestMaxRead caps the bytes read from one file; a larger file is identified
+// by size and modification time. Hooks, config and info files are small; a
+// hooks dir symlinked at a big tree must not make the check read all of it.
+const digestMaxRead = 1 << 20
+
+// digestPath writes a bounded digest of path into b: a file's mode and the hash
+// of its content, a symlink's target (never followed), and a directory's
+// immediate entries (hooks are a flat directory; nothing deeper is read).
+// A missing path is recorded as missing.
+func digestPath(b *strings.Builder, path string, depth int) error {
 	fi, err := os.Lstat(path)
 	if errors.Is(err, os.ErrNotExist) {
 		fmt.Fprintf(b, "\n%s missing", path)
@@ -286,31 +294,35 @@ func digestPath(b *strings.Builder, path string) error {
 	if err != nil {
 		return err
 	}
-	var data []byte
+	fmt.Fprintf(b, "\n%s %v %d", path, fi.Mode(), fi.Size())
 	switch mode := fi.Mode(); {
 	case mode.IsDir():
+		if depth > 0 {
+			return nil // listed above; its contents are not read
+		}
 		entries, err := os.ReadDir(path)
 		if err != nil {
 			return err
 		}
 		for _, e := range entries {
-			if err := digestPath(b, filepath.Join(path, e.Name())); err != nil {
+			if err := digestPath(b, filepath.Join(path, e.Name()), depth+1); err != nil {
 				return err
 			}
 		}
-		return nil
 	case mode&os.ModeSymlink != 0:
-		target, _ := os.Readlink(path) // the link itself; never followed
-		data = []byte("symlink " + target)
-	case mode.IsRegular():
-		if data, err = os.ReadFile(path); err != nil {
+		target, _ := os.Readlink(path)
+		b.WriteString(" -> " + target)
+	case mode.IsRegular() && fi.Size() <= digestMaxRead:
+		data, err := os.ReadFile(path)
+		if err != nil {
 			return err
 		}
+		fmt.Fprintf(b, " %x", sha256.Sum256(data))
+	case mode.IsRegular():
+		fmt.Fprintf(b, " mtime %d", fi.ModTime().UnixNano())
 	}
 	// Anything else (a FIFO, a socket, a device) is recorded by mode alone:
 	// reading a FIFO with no writer would block the review forever.
-	fmt.Fprintf(b, "\n%s %v %d\n", path, fi.Mode(), len(data))
-	b.Write(data)
 	return nil
 }
 
