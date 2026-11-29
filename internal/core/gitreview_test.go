@@ -388,3 +388,24 @@ func TestGitStateIsBoundedOnAHugeHooksTarget(t *testing.T) {
 		t.Fatal("a new hook in the symlinked hooks dir was not seen")
 	}
 }
+
+// TestSnapshotHonoursCancellationThroughAFilter — a repo's clean filter runs
+// inside the snapshot's `git add`. When the context ends, the whole process
+// group must go: exec.CommandContext kills git but waits on a filter child that
+// still holds the output pipe.
+func TestSnapshotHonoursCancellationThroughAFilter(t *testing.T) {
+	dir := newRepoT(t)
+	gitT(t, dir, "config", "filter.slow.clean", "sleep 30; cat")
+	writeT(t, dir, ".gitattributes", "*.slow filter=slow\n")
+	writeT(t, dir, "a.slow", "x\n")
+	repo, _ := OpenRepo(context.Background(), dir)
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	if _, err := repo.Snapshot(ctx); err == nil {
+		t.Fatal("snapshot through a 30s filter finished inside a 300ms budget")
+	}
+	if d := time.Since(start); d > 10*time.Second {
+		t.Fatalf("snapshot took %s after its context ended; the filter outlived cancellation", d)
+	}
+}

@@ -1,19 +1,18 @@
 package core
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // Repo runs the git plumbing that `review --diff` needs. Every call leaves the
@@ -38,22 +37,38 @@ func OpenRepo(ctx context.Context, dir string) (*Repo, error) {
 // literal, so a file named "*.go" or ":(exclude)x" means only itself.
 var gitBase = []string{"-c", "core.hooksPath=/dev/null", "-c", "core.quotePath=false", "--literal-pathspecs"}
 
-func (r *Repo) git(ctx context.Context, env []string, args ...string) (string, error) {
-	cmd := exec.CommandContext(ctx, "git", append(slices.Clone(gitBase), args...)...)
-	cmd.Dir = r.Root
+// gitGrace is how long git (and a clean filter it runs) gets between SIGTERM
+// and SIGKILL when its context ends.
+const gitGrace = time.Second
+
+// run executes git through the shared SubprocessRunner, never exec directly:
+// the runner kills the whole process group when ctx ends and never waits on a
+// descendant that still holds the output pipe, which a repo's clean filter
+// inside `git add` would otherwise make it do. withBase prepends gitBase.
+func (r *Repo) run(ctx context.Context, env []string, withBase bool, args ...string) (*SubprocessResult, error) {
+	argv := args
+	if withBase {
+		argv = append(slices.Clone(gitBase), args...)
+	}
 	// A later entry wins, so env overrides anything the caller exported
 	// (GIT_INDEX_FILE above all).
-	cmd.Env = append(os.Environ(), env...)
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	if err := cmd.Run(); err != nil {
-		msg := strings.TrimSpace(stderr.String())
-		if msg == "" {
-			msg = err.Error()
-		}
-		return stdout.String(), fmt.Errorf("git %s: %s", args[0], msg)
+	return (&SubprocessRunner{}).Run(ctx, "git", argv,
+		WithDir(r.Root), WithEnv(append(os.Environ(), env...)), WithGracePeriod(gitGrace))
+}
+
+func (r *Repo) git(ctx context.Context, env []string, args ...string) (string, error) {
+	res, err := r.run(ctx, env, true, args...)
+	if err != nil {
+		return "", fmt.Errorf("git %s: %w", args[0], err)
 	}
-	return stdout.String(), nil
+	if res.ExitCode != 0 {
+		msg := strings.TrimSpace(string(res.Stderr))
+		if msg == "" {
+			msg = fmt.Sprintf("exit status %d", res.ExitCode)
+		}
+		return string(res.Stdout), fmt.Errorf("git %s: %s", args[0], msg)
+	}
+	return string(res.Stdout), nil
 }
 
 // Snapshot records the working tree as a git tree object: tracked files as
@@ -255,13 +270,14 @@ func (r *Repo) GitState(ctx context.Context) (string, error) {
 	for _, p := range []string{"config", "config.worktree", "info/attributes", "info/exclude", "hooks"} {
 		// Resolved without gitBase: its core.hooksPath=/dev/null would make
 		// --git-path hooks answer /dev/null, hiding the real hooks directory.
-		cmd := exec.CommandContext(ctx, "git", "rev-parse", "--git-path", p)
-		cmd.Dir = r.Root
-		out, err := cmd.Output()
+		res, err := r.run(ctx, nil, false, "rev-parse", "--git-path", p)
+		if err == nil && res.ExitCode != 0 {
+			err = fmt.Errorf("%s", strings.TrimSpace(string(res.Stderr)))
+		}
 		if err != nil {
 			return "", fmt.Errorf("git rev-parse --git-path %s: %w", p, err)
 		}
-		path := strings.TrimSpace(string(out))
+		path := strings.TrimSpace(string(res.Stdout))
 		if !filepath.IsAbs(path) {
 			path = filepath.Join(r.Root, path)
 		}
@@ -378,15 +394,16 @@ func (r *Repo) InWorkingTree(ctx context.Context, path string) (bool, error) {
 	}
 	rel := filepath.Join(below...)
 	// check-ignore exits 0 when the path is ignored, 1 when it is not.
-	cmd := exec.CommandContext(ctx, "git", "check-ignore", "-q", "--", rel)
-	cmd.Dir = r.Root
-	switch err := cmd.Run(); {
-	case err == nil:
+	res, err := r.run(ctx, nil, false, "check-ignore", "-q", "--", rel)
+	switch {
+	case err != nil:
+		return false, fmt.Errorf("git check-ignore %s: %w", rel, err)
+	case res.ExitCode == 0:
 		return false, nil
-	case cmd.ProcessState != nil && cmd.ProcessState.ExitCode() == 1:
+	case res.ExitCode == 1:
 		return true, nil
 	default:
-		return false, fmt.Errorf("git check-ignore %s: %w", rel, err)
+		return false, fmt.Errorf("git check-ignore %s: %s", rel, strings.TrimSpace(string(res.Stderr)))
 	}
 }
 
