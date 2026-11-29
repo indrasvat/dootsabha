@@ -202,8 +202,8 @@ MOCK_AGY_WRITE=WROTE.txt run agy-scratch --diff main --reviewers agy
 check "agy runs in a scratch dir: its write never reaches the repo" '[ "$(rc agy-scratch)" = 0 ] && [ ! -e WROTE.txt ]'
 printf 'keep me\n' > notes.txt && git add notes.txt && git -c user.name=t -c user.email=t@t commit -qm notes
 set +e; "$BINARY" review --diff main --reviewers codex --json >> notes.txt 2> "$OUT/tracked.err"; echo $? > "$OUT/tracked.rc"; set -e
-check "stdout appended to a tracked file: exit 2, the file keeps its bytes" \
-  '[ "$(rc tracked)" = 2 ] && [ "$(head -1 notes.txt)" = "keep me" ]'
+check "stdout appended to a tracked file: exit 2, and not one byte is added to it" \
+  '[ "$(rc tracked)" = 2 ] && [ "$(cat notes.txt)" = "keep me" ] && grep -q "a file in the working tree" "$OUT/tracked.err"'
 git checkout -q -- notes.txt
 cp notes.txt progress-here.txt && git add progress-here.txt && git -c user.name=t -c user.email=t@t commit -qm p
 set +e; "$BINARY" review --diff main --reviewers codex --json --progress-file progress-here.txt > "$OUT/inprog.json" 2>/dev/null; echo $? > "$OUT/inprog.rc"; set -e
@@ -236,6 +236,21 @@ check "a timeout names its budget in errors[].scope" '[ "$(q scoped '"'"'.errors
 EVIL='{"severity":"P0","file":"bank.go","line":4,"claim":"real\u001b[2K\u001b]0;pwned\u0007 bug","failing_scenario":"s","fix":"f"}'
 set +e; MOCK_CODEX_REVIEW=$(answer "$EVIL") "$BINARY" review --diff main --reviewers codex > "$OUT/esc.txt" 2>/dev/null; set -e
 check "text mode strips a reviewer's terminal escapes" '! grep -q "$(printf "\033")" "$OUT/esc.txt" && ! grep -q "$(printf "\007")" "$OUT/esc.txt" && grep -q "real" "$OUT/esc.txt"'
+
+# Round-2 dogfood findings, each pinned.
+fixture r2df
+MOCK_CODEX_REVIEW=$(answer "$P0") run cov1 --diff main --reviewers codex
+cp "$OUT/cov1.json" "$W/cov1.json"
+MOCK_REVIEW_LOG="$W/log-cov" run cov2 --diff main --prior "$W/cov1.json" --reviewers codex,grok
+check "a reviewer added after the baseline round gets a full review, not an empty delta" \
+  'grep -q "Review this change" "$W/log-cov/grok.1.prompt" && [ "$(q cov2 .meta.providers.grok)" = ok ]'
+# Round 2 fixes f1's line but its only reviewer times out; round 3 retries the same tree.
+printf 'package bank\n\nfunc Transfer(from, to *Account, amt int) error {\n\tif err := from.Withdraw(amt); err != nil {\n\t\treturn err\n\t}\n\tto.Balance += amt\n\treturn nil\n}\n' > bank.go
+MOCK_CODEX_DELAY=3 run retry2 --diff main --prior "$W/cov1.json" --timeout 1s
+cp "$OUT/retry2.json" "$W/retry2.json"
+MOCK_CODEX_REVIEW=$(answer "" '{"id":"f1","status":"closed","evidence":"bank.go:4"}') run retry3 --diff main --prior "$W/retry2.json"
+check "a close after a timed-out round counts: the reviewer saw the fix since the baseline" \
+  '[ "$(rc retry2)" = 4 ] && [ "$(q retry3 '"'"'.data.findings[]|select(.id=="f1").status'"'"')" = closed ] && [ "$(q retry3 .data.verdict)" = SHIP ]'
 
 echo
 echo "review --diff: $PASS passed, $FAIL failed"

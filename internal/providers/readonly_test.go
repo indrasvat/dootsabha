@@ -3,6 +3,7 @@ package providers_test
 import (
 	"context"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -242,4 +243,45 @@ func TestReviewModeIgnoresConfigFlagsThatReopenWrites(t *testing.T) {
 	if !strings.Contains(strings.Join(cases["codex"].r.args, " "), "-c model_reasoning_effort=high") {
 		t.Errorf("codex: the reasoning effort from config should survive: %q", cases["codex"].r.args)
 	}
+}
+
+// TestGrokReviewHasNoMemory — grok's cross-session memory made it review the
+// code as an earlier round saw it. A review must judge only the files now.
+func TestGrokReviewHasNoMemory(t *testing.T) {
+	r := &reviewRunner{stdout: []byte(`{"type":"result","subtype":"success","is_error":false,"result":"x","structured_output":` + answer + `}` + "\n")}
+	if _, err := providers.NewGrokProvider(defaultConfig(t), r).Invoke(context.Background(), "p",
+		providers.InvokeOptions{ReadOnly: true, Schema: core.ReviewSchema}); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(r.args, "--no-memory") {
+		t.Fatalf("grok review argv lacks --no-memory: %q", r.args)
+	}
+}
+
+// TestAgyReviewResolvesARelativeBinary — agy runs in a scratch directory, so a
+// configured ./tools/agy must be made absolute from the caller's directory.
+func TestAgyReviewResolvesARelativeBinary(t *testing.T) {
+	cfg := defaultConfig(t)
+	pc := cfg.Providers["agy"]
+	pc.Binary = "./tools/agy"
+	cfg.Providers["agy"] = pc
+	r := &binRunner{reviewRunner: reviewRunner{stdout: []byte(`{"event":"result","result":{"status":"SUCCESS","response":"d","structured_output":` + answer + `}}` + "\n")}}
+	if _, err := providers.NewAgyProvider(cfg, r).Invoke(context.Background(), "p",
+		providers.InvokeOptions{ReadOnly: true, Schema: core.ReviewSchema}); err != nil {
+		t.Fatal(err)
+	}
+	wd, _ := os.Getwd()
+	if r.binary != filepath.Join(wd, "tools", "agy") {
+		t.Fatalf("agy binary = %q, want it absolute from %s", r.binary, wd)
+	}
+}
+
+type binRunner struct {
+	reviewRunner
+	binary string
+}
+
+func (b *binRunner) Run(ctx context.Context, binary string, args []string, opts ...core.RunOption) (*core.SubprocessResult, error) {
+	b.binary = binary
+	return b.reviewRunner.Run(ctx, binary, args, opts...)
 }

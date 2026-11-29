@@ -283,28 +283,31 @@ func digestPath(b *strings.Builder, path string) error {
 	if err != nil {
 		return err
 	}
-	if !fi.IsDir() {
-		data, err := os.ReadFile(path)
-		if err != nil && fi.Mode()&os.ModeSymlink == 0 {
+	var data []byte
+	switch mode := fi.Mode(); {
+	case mode.IsDir():
+		entries, err := os.ReadDir(path)
+		if err != nil {
 			return err
 		}
-		if fi.Mode()&os.ModeSymlink != 0 {
-			target, _ := os.Readlink(path)
-			data = []byte("symlink " + target)
+		for _, e := range entries {
+			if err := digestPath(b, filepath.Join(path, e.Name())); err != nil {
+				return err
+			}
 		}
-		fmt.Fprintf(b, "\n%s %v %d\n", path, fi.Mode(), len(data))
-		b.Write(data)
 		return nil
-	}
-	entries, err := os.ReadDir(path)
-	if err != nil {
-		return err
-	}
-	for _, e := range entries {
-		if err := digestPath(b, filepath.Join(path, e.Name())); err != nil {
+	case mode&os.ModeSymlink != 0:
+		target, _ := os.Readlink(path) // the link itself; never followed
+		data = []byte("symlink " + target)
+	case mode.IsRegular():
+		if data, err = os.ReadFile(path); err != nil {
 			return err
 		}
 	}
+	// Anything else (a FIFO, a socket, a device) is recorded by mode alone:
+	// reading a FIFO with no writer would block the review forever.
+	fmt.Fprintf(b, "\n%s %v %d\n", path, fi.Mode(), len(data))
+	b.Write(data)
 	return nil
 }
 

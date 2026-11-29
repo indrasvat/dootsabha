@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode"
@@ -200,13 +201,21 @@ func requireKeys(raw []byte, where string, keys ...string) error {
 	if err := json.Unmarshal(raw, &m); err != nil || m == nil {
 		return fmt.Errorf("%s: not a JSON object", strings.TrimSpace("decode "+where))
 	}
+	prefix := ""
+	if where != "" {
+		prefix = where + ": "
+	}
 	for _, k := range keys {
 		v, ok := m[k]
 		if !ok || strings.TrimSpace(string(v)) == "null" {
-			if where == "" {
-				return fmt.Errorf("missing %q", k)
-			}
-			return fmt.Errorf("%s: missing %q", where, k)
+			return fmt.Errorf("%smissing %q", prefix, k)
+		}
+	}
+	// Exact names only. Go's decoder matches keys case-insensitively, so a
+	// "Findings": [] after "findings": [P1] would silently replace the P1.
+	for k := range m {
+		if !slices.Contains(keys, k) {
+			return fmt.Errorf("%sunexpected key %q", prefix, k)
 		}
 	}
 	return nil
@@ -408,7 +417,8 @@ type Hunk struct {
 }
 
 // Delta is what changed between two snapshots: file → hunks. A file present
-// with no hunks changed without text lines (binary, mode): all of it counts.
+// with no hunks changed without text lines (binary, mode): it is in the change,
+// but no line of it was touched, so it neither scopes a new finding nor closes one.
 type Delta map[string][]Hunk
 
 // Has reports whether the change touched file at all.
@@ -423,9 +433,6 @@ func (d Delta) TouchesNew(file string, line int) bool {
 	hs, ok := d[file]
 	if !ok {
 		return false
-	}
-	if len(hs) == 0 {
-		return true
 	}
 	for _, h := range hs {
 		end := h.NewStart + h.NewCount - 1
@@ -446,9 +453,6 @@ func (d Delta) Reaches(file string, line int) bool {
 	if !ok {
 		return false
 	}
-	if len(hs) == 0 {
-		return true
-	}
 	for _, h := range hs {
 		end := h.OldStart + h.OldCount - 1
 		if h.OldCount == 0 {
@@ -459,6 +463,19 @@ func (d Delta) Reaches(file string, line int) bool {
 		}
 	}
 	return false
+}
+
+// Inverse is the same change seen backwards, new side to old.
+func (d Delta) Inverse() Delta {
+	inv := make(Delta, len(d))
+	for f, hs := range d {
+		out := make([]Hunk, len(hs))
+		for i, h := range hs {
+			out[i] = Hunk{OldStart: h.NewStart, OldCount: h.NewCount, NewStart: h.OldStart, NewCount: h.OldCount}
+		}
+		inv[f] = out
+	}
+	return inv
 }
 
 // MapLine moves an old-side line number to where that line is now. A line the

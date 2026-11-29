@@ -88,6 +88,9 @@ dootsabha review --diff main --prior "$R/r1.json" --json > "$R/r2.json"
 - **Reject a false positive, or record a fix made elsewhere** (another file):
   `--dismiss f3="callers already validate amt"` (repeatable). It stays dismissed
   in later rounds and never blocks.
+- One reviewer's `still_open` outranks another's `closed`. Read `.votes[].evidence`:
+  when a vote cites code that no longer exists, check the line yourself and
+  dismiss with the reason, rather than running another round.
 - Keep the same `--diff` every round. If its base moves (you rebased, `main`
   advanced), dootsabha exits 2: start again at round 1. Reviewers, `--fail-on`
   and the brief carry over unless you pass them again.

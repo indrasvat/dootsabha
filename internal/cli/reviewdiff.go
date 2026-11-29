@@ -47,25 +47,27 @@ type reviewDoc struct {
 }
 
 type reviewDiffMeta struct {
-	SchemaVersion int               `json:"schema_version"`
-	Command       string            `json:"command"`
-	Mode          string            `json:"mode"`
-	ReviewSchema  int               `json:"review_schema"`
-	Round         int               `json:"round"`
-	MaxRounds     int               `json:"max_rounds"`
-	Base          string            `json:"base"`
-	From          string            `json:"from"`
-	Snapshot      string            `json:"snapshot"`
-	PriorSnapshot *string           `json:"prior_snapshot"`
-	Baseline      *string           `json:"baseline"` // snapshot of the last round every reviewer completed
-	LastID        int               `json:"last_id"`  // highest finding number ever assigned in this loop
-	DiffBytes     int               `json:"diff_bytes"`
-	FailOn        string            `json:"fail_on"`
-	TreeChanged   bool              `json:"tree_changed"`
-	Stopped       *string           `json:"stopped"`
-	DurationMs    int64             `json:"duration_ms"`
-	Reviewers     []string          `json:"reviewers"`
-	Providers     map[string]string `json:"providers"`
+	SchemaVersion int     `json:"schema_version"`
+	Command       string  `json:"command"`
+	Mode          string  `json:"mode"`
+	ReviewSchema  int     `json:"review_schema"`
+	Round         int     `json:"round"`
+	MaxRounds     int     `json:"max_rounds"`
+	Base          string  `json:"base"`
+	From          string  `json:"from"`
+	Snapshot      string  `json:"snapshot"`
+	PriorSnapshot *string `json:"prior_snapshot"`
+	Baseline      *string `json:"baseline"` // snapshot of the last round every reviewer completed
+	// BaselineReviewers gave that coverage; a reviewer not among them gets a full review.
+	BaselineReviewers []string          `json:"baseline_reviewers"`
+	LastID            int               `json:"last_id"` // highest finding number ever assigned in this loop
+	DiffBytes         int               `json:"diff_bytes"`
+	FailOn            string            `json:"fail_on"`
+	TreeChanged       bool              `json:"tree_changed"`
+	Stopped           *string           `json:"stopped"`
+	DurationMs        int64             `json:"duration_ms"`
+	Reviewers         []string          `json:"reviewers"`
+	Providers         map[string]string `json:"providers"`
 }
 
 type reviewDiffData struct {
@@ -158,8 +160,13 @@ func runDiffReview(cmd *cobra.Command, args []string, o diffReview) error {
 	if rel, err := repo.FileInTree(ctx, os.Stdout); err != nil {
 		return usage("%s", err)
 	} else if rel != "" {
-		return usage("stdout is %s, a file in the working tree under review, so the result would become part of "+
-			"the change; redirect it outside (e.g. > \"$(git rev-parse --git-dir)/r1.json\")", rel)
+		// Not one byte to stdout: it is the file being protected. Marking the
+		// document written also stops Execute's own error envelope.
+		vetoProgress()
+		markJSONWritten()
+		return &ExitError{Code: core.ExitUsage, Message: fmt.Sprintf("stdout is %s, a file in the working tree under "+
+			"review, so the result would become part of the change; redirect it outside "+
+			"(e.g. > \"$(git rev-parse --git-dir)/r1.json\")", rel)}
 	}
 	if err := startProgress(cmd); err != nil {
 		return failDoc(doc, core.ExitUsage, "usage", err.Error())
@@ -269,7 +276,10 @@ func runDiffReview(cmd *cobra.Command, args []string, o diffReview) error {
 		}
 		ps := prior.Meta.Snapshot
 		doc.Meta.PriorSnapshot = &ps
-		if prior.Meta.Baseline != nil {
+		// The baseline is coverage only for the reviewers who gave it: one
+		// added since never saw the change, so the round reviews it in full.
+		covered := !slices.ContainsFunc(reviewers, func(r string) bool { return !slices.Contains(prior.Meta.BaselineReviewers, r) })
+		if prior.Meta.Baseline != nil && covered {
 			diffFrom, deltaMode = *prior.Meta.Baseline, true
 		}
 	}
@@ -403,7 +413,22 @@ func runDiffReview(cmd *cobra.Command, args []string, o diffReview) error {
 			carried = append(carried, f)
 		}
 	} else {
-		fixReached := func(f core.Finding) bool { return lineDelta.Reaches(f.File, f.Line) }
+		// The change since the prior round, or — when that round was not
+		// complete — the change since the baseline, which is what reviewers
+		// were shown. Carried lines are numbered in the prior snapshot, so
+		// they are moved back to the baseline's numbering first.
+		var sinceBaseline, back core.Delta
+		if deltaMode && diffFrom != prior.Meta.Snapshot {
+			sinceBaseline = reviewDelta
+			if back, err = repo.Delta(ctx, diffFrom, prior.Meta.Snapshot); err != nil {
+				return usage("%s", err)
+			}
+			back = back.Inverse()
+		}
+		fixReached := func(f core.Finding) bool {
+			return lineDelta.Reaches(f.File, f.Line) ||
+				(sinceBaseline != nil && sinceBaseline.Reaches(f.File, back.MapLine(f.File, f.Line)))
+		}
 		carried = core.ReconcilePrior(doc.Data.Findings, votes, fixReached, dismiss)
 	}
 	for i := range carried {
@@ -428,9 +453,9 @@ func runDiffReview(cmd *cobra.Command, args []string, o diffReview) error {
 	// The baseline advances only past a round every reviewer completed.
 	switch {
 	case !reviewerFailed:
-		doc.Meta.Baseline = &snapshot
+		doc.Meta.Baseline, doc.Meta.BaselineReviewers = &snapshot, reviewers
 	case prior != nil:
-		doc.Meta.Baseline = prior.Meta.Baseline
+		doc.Meta.Baseline, doc.Meta.BaselineReviewers = prior.Meta.Baseline, prior.Meta.BaselineReviewers
 	}
 	doc.Data.Reviewers = entries
 	for i, e := range entries {
@@ -462,7 +487,7 @@ func normalizeReport(r *core.Report, root string) *core.Report {
 	for i, f := range r.Findings {
 		p := f.File
 		if filepath.IsAbs(p) {
-			if rel, err := filepath.Rel(core.ResolveExisting(root), core.ResolveExisting(p)); err == nil && !strings.HasPrefix(rel, "..") {
+			if rel, err := filepath.Rel(core.ResolveExisting(root), core.ResolveExisting(p)); err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 				p = rel
 			}
 		}

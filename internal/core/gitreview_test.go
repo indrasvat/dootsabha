@@ -6,7 +6,9 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 )
 
 func gitT(t *testing.T, dir string, args ...string) string {
@@ -300,5 +302,26 @@ func TestInWorkingTreeSeesACaseVariantPath(t *testing.T) {
 	repo, _ := OpenRepo(ctx, dir)
 	if in, err := repo.InWorkingTree(ctx, filepath.Join(upper, "prog.json")); err != nil || !in {
 		t.Fatalf("InWorkingTree(case variant) = %v, %v; want true", in, err)
+	}
+}
+
+// TestGitStateDoesNotBlockOnAFIFO — a FIFO in the hooks directory (shared
+// tooling uses them) has no writer; reading it would hang the review forever.
+func TestGitStateDoesNotBlockOnAFIFO(t *testing.T) {
+	ctx := context.Background()
+	dir := newRepoT(t)
+	if err := syscall.Mkfifo(filepath.Join(dir, ".git", "hooks", "pipe"), 0o644); err != nil {
+		t.Skip("mkfifo:", err)
+	}
+	repo, _ := OpenRepo(ctx, dir)
+	done := make(chan error, 1)
+	go func() { _, err := repo.GitState(ctx); done <- err }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("GitState blocked on a FIFO in .git/hooks")
 	}
 }

@@ -21,7 +21,7 @@ while [[ $# -gt 0 ]]; do
     --prompt-file) PROMPT=$(cat "$2"); shift 2 ;;
     --json-schema) SCHEMA="$2"; shift 2 ;;
     --sandbox|--permission-mode|--max-turns|--cwd) shift 2 ;;
-    --always-approve|--no-plan|--no-subagents|--no-auto-update) shift ;;
+    --always-approve|--no-plan|--no-subagents|--no-auto-update|--no-memory) shift ;;
     *) PROMPT="${PROMPT:-$1}"; shift ;;
   esac
 done

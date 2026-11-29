@@ -31,6 +31,7 @@ and states the size. Narrow `--diff`, or review in parts.
     "schema_version": 2, "command": "review", "mode": "diff", "review_schema": 1,
     "round": 2, "max_rounds": 5, "base": "main", "from": "<commit sha>",
     "snapshot": "<tree sha>", "prior_snapshot": "<tree sha>", "baseline": "<tree sha>",
+    "baseline_reviewers": ["codex", "grok"],
     "last_id": 7, "diff_bytes": 1840,
     "fail_on": "P1", "tree_changed": false, "stopped": null, "duration_ms": 41210,
     "reviewers": ["codex", "grok"], "providers": {"codex": "ok", "grok": "ok"}
@@ -56,7 +57,8 @@ and states the size. Narrow `--diff`, or review in parts.
 - `snapshot` is a git tree of the reviewed state. `baseline` is the snapshot of
   the last round every reviewer completed (`null` until one has); the next round
   reviews the change since `baseline`, so a round a reviewer missed is reviewed
-  again rather than skipped. Both are unreferenced objects: git prunes them after
+  again rather than skipped. `baseline_reviewers` gave that coverage: adding a
+  reviewer who is not among them makes the next round a full review. Both are unreferenced objects: git prunes them after
   about two weeks, after which `--prior` exits 2 and you start again at round 1.
 - `last_id` is the highest finding number assigned so far; ids are never reused.
 - `stopped` is `null` for a review that ran. Anything else (`round_cap`, `usage`,
@@ -94,6 +96,8 @@ moves them through the change since the last.
 - **Round 2+:** a new finding goes to `out_of_scope[]` unless its line is within
   1 line of a hunk the fix changed. This is what makes rounds converge: the area
   a blocker can come from shrinks to the fix itself.
+- A file changed with no text lines (a mode change, a binary) is in the diff,
+  but no line of it counts as touched.
 - `out_of_scope[]` is per round. It is shown, never blocks, and does not carry over.
 - A round with no change since the prior one calls no agent. The statuses are
   recomputed, and `--dismiss` applied, so a dismiss-only round is free.
@@ -104,7 +108,7 @@ moves them through the change since the last.
 |---|---|---|
 | codex | `--sandbox read-only` | stdin |
 | claude | `--tools Read,Grep,Glob` (no other tool exists), `--permission-mode dontAsk`, `--strict-mcp-config` | stdin |
-| grok | `--sandbox read-only` (allows temp-dir writes by design) | a private temp file |
+| grok | `--sandbox read-only` (allows temp-dir writes by design), `--no-memory` (its cross-session memory made it review an earlier version) | a private temp file |
 | agy | runs in an empty scratch directory (agy has no enforced read-only mode) | stdin, as a stream-json event |
 
 The diff is in the prompt, so no agent needs tools to see it. The prompt never

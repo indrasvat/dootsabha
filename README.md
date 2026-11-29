@@ -175,7 +175,7 @@ blocks only on a line the fix touched, and `--max-rounds` (default 5) stops the
 loop before any agent is called.
 
 ```bash
-dootsabha review --diff main --reviewers codex,grok --brief brief.md --json > ~/r1.json
+dootsabha review --diff main --reviewers codex,grok --brief ~/brief.md --json > ~/r1.json
 dootsabha review --diff main --prior ~/r1.json --json > ~/r2.json   # after fixing
 dootsabha review --diff main --prior ~/r2.json --dismiss f3="by design" --json > ~/r3.json
 jq -r .data.verdict ~/r3.json   # SHIP | FIX | INCOMPLETE

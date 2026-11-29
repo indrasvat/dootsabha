@@ -97,10 +97,13 @@ func (p *GrokProvider) Invoke(ctx context.Context, prompt string, opts InvokeOpt
 			return nil, fmt.Errorf("grok invoke: %w", err)
 		}
 		defer cleanup()
-		promptArgs = []string{"--prompt-file", path}
+		// --no-memory: grok's cross-session memory (in the real GROK_HOME,
+		// which auth needs) made it review the code as an earlier round saw
+		// it, not the files in front of it. A review must be independent.
+		promptArgs = []string{"--prompt-file", path, "--no-memory"}
+		rest = dropFlags(rest, nil, []string{"--no-memory"})
 	}
-	args := []string{
-		promptArgs[0], promptArgs[1],
+	args := append(promptArgs, //nolint:gocritic // promptArgs is built for this call alone
 		"--output-format", grokOutputFormat,
 		"-m", model,
 		"--reasoning-effort", effort,
@@ -110,7 +113,7 @@ func (p *GrokProvider) Invoke(ctx context.Context, prompt string, opts InvokeOpt
 		"--no-plan",
 		"--no-subagents",
 		"--no-auto-update",
-	}
+	)
 	if opts.MaxTurns > 0 {
 		args = append(args, "--max-turns", strconv.Itoa(opts.MaxTurns))
 	}

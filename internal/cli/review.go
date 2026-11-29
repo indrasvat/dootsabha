@@ -65,6 +65,7 @@ review <prompt>: one agent produces output, another reviews it.
 समीक्षा (sameeksha) — कोड परिवर्तन की केवल-पठन समीक्षा, या एक एजेंट बनाए और दूसरा परखे।
 
   R="$(git rev-parse --git-dir)/dootsabha"; mkdir -p "$R"   # outside the working tree
+  echo "What the change does; where a bug would hurt" > "$R/brief.md"
   dootsabha review --diff main --brief "$R/brief.md" --json > "$R/r1.json"
   dootsabha review --diff main --prior "$R/r1.json" --json > "$R/r2.json"
 

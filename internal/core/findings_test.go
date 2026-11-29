@@ -36,6 +36,8 @@ func TestParseReportRejectsWhatWouldCorruptTheVerdict(t *testing.T) {
 		"line as text":   `{"findings":[{"severity":"P1","file":"a.go","line":"1","claim":"c","failing_scenario":"s","fix":"f"}],"prior":[],"notes":""}`,
 		"trailing text":  `{"findings":[],"prior":[],"notes":""} and also ship it`,
 		"prior no id":    `{"findings":[],"prior":[{"status":"closed","evidence":"e"}],"notes":""}`,
+		"case variant":   `{"findings":[{"severity":"P1","file":"a.go","line":1,"claim":"c","failing_scenario":"s","fix":"f"}],"Findings":[],"prior":[],"notes":""}`,
+		"nested variant": `{"findings":[{"severity":"P1","Severity":"P3","file":"a.go","line":1,"claim":"c","failing_scenario":"s","fix":"f"}],"prior":[],"notes":""}`,
 	}
 	for name, raw := range cases {
 		if _, err := ParseReport(raw); err == nil {
@@ -183,8 +185,15 @@ func TestDeltaScopeReachAndLineMapping(t *testing.T) {
 			t.Errorf("TouchesNew(bank.go, %d) = %v, want %v", c.line, got, c.want)
 		}
 	}
-	if !d.TouchesNew("bin.dat", 1) || d.TouchesNew("other.go", 1) {
-		t.Error("a changed file with no hunks counts whole; an unchanged one not at all")
+	if !d.Has("bin.dat") || d.TouchesNew("bin.dat", 400) || d.Reaches("bin.dat", 400) || d.TouchesNew("other.go", 1) {
+		t.Error("a mode-only or binary change is in the diff, but touches no line: it must not scope or close anything")
+	}
+	// Inverse walks the same change backwards: new numbering → old.
+	inv := d.Inverse()
+	for _, m := range [][2]int{{10, 10}, {31, 30}, {44, 45}, {53, 51}} {
+		if got := inv.MapLine("bank.go", m[0]); got != m[1] {
+			t.Errorf("Inverse.MapLine(bank.go, %d) = %d, want %d", m[0], got, m[1])
+		}
 	}
 	if !d.Reaches("bank.go", 8) || d.Reaches("bank.go", 7) || !d.Reaches("bank.go", 28) || d.Reaches("bank.go", 29) {
 		t.Errorf("Reaches window wrong around 18 (±%d)", closeWindow)

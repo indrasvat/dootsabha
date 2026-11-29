@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"math"
 	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -248,12 +249,21 @@ func (p *AgyProvider) invokeReview(ctx context.Context, pc core.ProviderConfig, 
 	// No config flags: one could reopen auto-approval or change the mode.
 
 	slog.Debug("agy review invoke", "binary", pc.Binary, "model", model, "prompt_len", len(prompt))
+	// Resolved here, from the caller's directory: a relative binary such as
+	// ./tools/agy-wrapper would not be found from the scratch directory.
+	// A bare name is looked up on PATH, which the directory does not change.
+	binary := pc.Binary
+	if strings.ContainsRune(binary, filepath.Separator) && !filepath.IsAbs(binary) {
+		if binary, err = filepath.Abs(binary); err != nil {
+			return nil, fmt.Errorf("agy invoke: %w", err)
+		}
+	}
 	scratch, err := os.MkdirTemp("", "dootsabha-agy-review-")
 	if err != nil {
 		return nil, fmt.Errorf("agy invoke: %w", err)
 	}
 	defer os.RemoveAll(scratch) //nolint:errcheck
-	res, err := p.runner.Run(ctx, pc.Binary, args, core.WithStdin(append(event, '\n')), core.WithDir(scratch), core.WithReapGroup())
+	res, err := p.runner.Run(ctx, binary, args, core.WithStdin(append(event, '\n')), core.WithDir(scratch), core.WithReapGroup())
 	if err != nil {
 		return nil, fmt.Errorf("agy invoke: %w", err)
 	}
