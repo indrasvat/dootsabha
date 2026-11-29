@@ -121,8 +121,11 @@ type Finding struct {
 	RaisedBy        []string `json:"raised_by"`
 	Status          string   `json:"status"`
 	RoundRaised     int      `json:"round_raised"`
-	Votes           []Vote   `json:"votes"` // always an array, [] until a round votes
-	DismissReason   string   `json:"dismiss_reason,omitempty"`
+	// Reached: some round's change has come within closeWindow lines of this
+	// finding since it was raised. A closed vote counts only once it has.
+	Reached       bool   `json:"reached"`
+	Votes         []Vote `json:"votes"` // always an array, [] until a round votes
+	DismissReason string `json:"dismiss_reason,omitempty"`
 }
 
 var fencedJSON = regexp.MustCompile("(?s)^```[a-zA-Z]*\\s*(.*?)\\s*```$")
@@ -269,8 +272,9 @@ func Unresolved(f Finding) bool {
 //
 //   - dismissed stays dismissed; closed stays closed.
 //   - any still_open vote → still_open.
-//   - a closed vote → closed, but only if fixReached says the change came
-//     near the finding (Delta.Reaches); a vote alone is not evidence → still_open.
+//   - a closed vote → closed, but only once the finding is Reached: this or an
+//     earlier round's change came near it (fixReached, sticky); a vote alone
+//     is not evidence → still_open.
 //   - only unverified votes → unverified.
 //   - no vote at all → still_open. A reviewer can add findings, never erase one.
 //
@@ -285,6 +289,10 @@ func ReconcilePrior(prior []Finding, votes map[string][]Vote, fixReached func(Fi
 			out = append(out, f)
 			continue
 		}
+		// Sticky: once any round's change came near the finding, it stays
+		// reached. A fix made in a round whose reviewers missed it (a timeout,
+		// a reviewer reading stale code) can still be closed by a later vote.
+		f.Reached = f.Reached || fixReached(f)
 		vs := votes[f.ID]
 		f.Votes = vs
 		var anyOpen, anyClosed, anyUnverified bool
@@ -302,7 +310,7 @@ func ReconcilePrior(prior []Finding, votes map[string][]Vote, fixReached func(Fi
 		case anyOpen:
 			f.Status = StatusStillOpen
 		case anyClosed:
-			if fixReached(f) {
+			if f.Reached {
 				f.Status = StatusClosed
 			} else {
 				f.Status = StatusStillOpen
@@ -318,9 +326,9 @@ func ReconcilePrior(prior []Finding, votes map[string][]Vote, fixReached func(Fi
 }
 
 // SplitScope separates findings that may block from those that may not.
-func SplitScope(findings []Finding, inScope func(file string, line int) bool) (in, out []Finding) {
+func SplitScope(findings []Finding, inScope func(Finding) bool) (in, out []Finding) {
 	for _, f := range findings {
-		if inScope(f.File, f.Line) {
+		if inScope(f) {
 			in = append(in, f)
 		} else {
 			out = append(out, f)
@@ -436,19 +444,6 @@ func near(start, count, line, slack int) bool {
 		end = start + 1
 	}
 	return line >= start-slack && line <= end+slack
-}
-
-// Inverse is the same change seen backwards, new side to old.
-func (d Delta) Inverse() Delta {
-	inv := make(Delta, len(d))
-	for f, hs := range d {
-		out := make([]Hunk, len(hs))
-		for i, h := range hs {
-			out[i] = Hunk{OldStart: h.NewStart, OldCount: h.NewCount, NewStart: h.OldStart, NewCount: h.OldCount}
-		}
-		inv[f] = out
-	}
-	return inv
 }
 
 // MapLine moves an old-side line number to where that line is now. A line the

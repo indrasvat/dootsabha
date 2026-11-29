@@ -41,7 +41,7 @@ and states the size. Narrow `--diff`, or review in parts.
     "findings": [{
       "id": "f2", "severity": "P1", "file": "bank.go", "line": 18,
       "claim": "…", "failing_scenario": "…", "fix": "…",
-      "raised_by": ["codex"], "status": "still_open", "round_raised": 1,
+      "raised_by": ["codex"], "status": "still_open", "round_raised": 1, "reached": false,
       "votes": [{"provider": "codex", "status": "still_open", "evidence": "bank.go:18 …"}]
     }],
     "out_of_scope": [],
@@ -56,15 +56,16 @@ and states the size. Narrow `--diff`, or review in parts.
 - `snapshot` is a git tree of the reviewed state. `baseline` is the snapshot of
   the last round every reviewer completed (`null` until one has); the next round
   reviews the change since `baseline`, so a round a reviewer missed is reviewed
-  again rather than skipped. `baseline_reviewers` gave that coverage: adding a
-  reviewer who is not among them makes the next round a full review. Both are unreferenced objects: git prunes them after
+  again rather than skipped. `baseline_reviewers` gave that coverage: a reviewer
+  added since gets a full review that round, while those already covered stay
+  held to the change since the baseline. Both are unreferenced objects: git prunes them after
   about two weeks, after which `--prior` exits 2 and you start again at round 1.
 - `last_id` is the highest finding number assigned so far; ids are never reused.
 - `stopped` is `null` for a review that ran. Anything else (`round_cap`, `usage`,
   `config`) means no reviewer ran, and such a document is refused as `--prior`.
 - `findings[]` holds every finding still tracked, from all rounds, in id order.
-  dootsabha sets `id`, `raised_by`, `status`, `round_raised`, `votes`, and
-  `dismiss_reason` (present only on a dismissed finding), and keeps `line`
+  dootsabha sets `id`, `raised_by`, `status`, `round_raised`, `reached`, `votes`,
+  and `dismiss_reason` (present only on a dismissed finding), and keeps `line`
   current as later fixes move the code.
 - `reviewers[].notes` is free text from each reviewer. It never affects the verdict.
 - `reviewers[].parse` is `ok`, `failed` (no answer in the schema, even after one
@@ -78,7 +79,7 @@ and states the size. Narrow `--diff`, or review in parts.
 |---|---|---|
 | `open` | raised this round | yes |
 | `still_open` | a reviewer said so, nobody mentioned it, or a reviewer said `closed` but the fix did not come within 10 lines of the finding | yes |
-| `closed` | a reviewer said `closed`, and the change since the last round touched the finding's file within 10 lines of it, or deleted the file | no |
+| `closed` | a reviewer said `closed`, and `reached` is true: some round's change since the finding was raised came within 10 lines of it, or deleted its file | no |
 | `unverified` | every reviewer that mentioned it said it cannot tell | makes the verdict `INCOMPLETE` |
 | `dismissed` | `--dismiss` | no, in every later round |
 
@@ -116,7 +117,7 @@ reviewer's argv is fixed: flags from your config are not passed (codex keeps its
 reasoning effort), so no config can widen what a reviewer may do. Anything a
 reviewer leaves running is killed when it returns. Every reviewer is covered by
 the tree check: the working tree, the index (a staged hunk would land in your
-next commit), and git's HEAD, refs, config, hooks and info files, before and
+next commit), and this checkout's HEAD and branch, and git's config, hooks and info files, before and
 after the run. Any difference sets
 `meta.tree_changed`, adds a `tree_check` error, and makes the verdict
 `INCOMPLETE` or `FIX`, never `SHIP`. dootsabha runs its own git commands with

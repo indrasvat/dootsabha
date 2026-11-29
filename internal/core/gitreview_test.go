@@ -249,7 +249,7 @@ func TestGitStateSeesWhatASnapshotCannot(t *testing.T) {
 		"hook": func(dir string) {
 			_ = os.WriteFile(filepath.Join(dir, ".git", "hooks", "pre-commit"), []byte("#!/bin/sh\n"), 0o755)
 		},
-		"ref": func(dir string) { gitT(t, dir, "branch", "planted") },
+		"a commit": func(dir string) { gitT(t, dir, "commit", "-q", "--allow-empty", "-m", "by a reviewer") },
 	}
 	for name, change := range cases {
 		before, err := repo.GitState(ctx)
@@ -316,5 +316,23 @@ func TestGitStateDoesNotBlockOnAFIFO(t *testing.T) {
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("GitState blocked on a FIFO in .git/hooks")
+	}
+}
+
+// TestGitStateIgnoresOtherWorktreesRefs — refs are shared by every worktree.
+// A branch moved elsewhere (another worktree, a fetch, another agent) must not
+// read as this review's reviewer changing the repository.
+func TestGitStateIgnoresOtherWorktreesRefs(t *testing.T) {
+	ctx := context.Background()
+	dir := newRepoT(t)
+	gitT(t, dir, "branch", "other")
+	wt := filepath.Join(t.TempDir(), "wt")
+	gitT(t, dir, "worktree", "add", "-q", wt, "other")
+	repo, _ := OpenRepo(ctx, dir)
+	before, _ := repo.GitState(ctx)
+	gitT(t, wt, "commit", "-q", "--allow-empty", "-m", "elsewhere")
+	gitT(t, dir, "tag", "v-elsewhere", "other")
+	if after, _ := repo.GitState(ctx); after != before {
+		t.Fatal("a commit in another worktree changed this checkout's GitState")
 	}
 }

@@ -229,20 +229,24 @@ func (r *Repo) IsTree(ctx context.Context, sha string) bool {
 }
 
 // GitState digests what a working-tree snapshot cannot see but a reviewer
-// could still change to harm the repository: HEAD, every ref, and the config,
-// hooks and info files git reads. Compared before and after a review.
+// could still change to harm this checkout: its HEAD (the commit and the branch
+// it is on), its index, and the config, hooks and info files git reads.
+// Compared before and after a review.
+//
+// Not every ref: refs are shared by every worktree of the repository, so a
+// commit in another worktree, a fetch or another agent would read as the
+// reviewer's doing (seen live: a 21-minute review blamed for this branch's
+// own commits made elsewhere).
 func (r *Repo) GitState(ctx context.Context) (string, error) {
 	var b strings.Builder
 	head, _ := r.git(ctx, nil, "rev-parse", "--verify", "--quiet", "HEAD") // empty in a repo with no commits
-	b.WriteString("HEAD " + head)
-	refs, err := r.git(ctx, nil, "for-each-ref", "--format=%(refname) %(objectname)")
-	if err != nil {
-		return "", err
-	}
-	b.WriteString(refs)
+	branch, _ := r.git(ctx, nil, "symbolic-ref", "--quiet", "HEAD")        // empty when detached
+	b.WriteString("HEAD " + head + branch)
 	// The real index: a staged hunk is in the next commit, unreviewed. Reading
 	// it with ls-files writes nothing (write-tree would fail mid-merge).
-	index, err := r.git(ctx, nil, "ls-files", "--stage", "-z")
+	// -t -v add each entry's tag: skip-worktree (S) and assume-unchanged
+	// (lowercase) hide a file's changes from status without touching its blob.
+	index, err := r.git(ctx, nil, "ls-files", "--stage", "-t", "-v", "-z")
 	if err != nil {
 		return "", err
 	}
@@ -259,6 +263,10 @@ func (r *Repo) GitState(ctx context.Context) (string, error) {
 		path := strings.TrimSpace(string(out))
 		if !filepath.IsAbs(path) {
 			path = filepath.Join(r.Root, path)
+		}
+		// A shared hooks directory is often a symlink; digest what it points to.
+		if real, err := filepath.EvalSymlinks(path); err == nil {
+			path = real
 		}
 		if err := digestPath(&b, path); err != nil {
 			return "", err
@@ -349,8 +357,12 @@ func (r *Repo) InWorkingTree(ctx context.Context, path string) (bool, error) {
 	if !inside || len(below) == 0 {
 		return false, nil
 	}
-	if strings.EqualFold(below[0], ".git") {
-		return false, nil
+	// The repository's own .git, compared as a file: ".Git" is that same
+	// directory on a case-insensitive filesystem and a work-tree file elsewhere.
+	if gitInfo, err := os.Lstat(filepath.Join(r.Root, ".git")); err == nil {
+		if fi, err := os.Lstat(filepath.Join(r.Root, below[0])); err == nil && os.SameFile(fi, gitInfo) {
+			return false, nil
+		}
 	}
 	rel := filepath.Join(below...)
 	// check-ignore exits 0 when the path is ignored, 1 when it is not.

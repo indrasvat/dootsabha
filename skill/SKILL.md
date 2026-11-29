@@ -48,7 +48,7 @@ dootsabha review --diff main --brief "$R/brief.md" --json --progress-file "$R/r1
   `P1` (`--fail-on P0|P1|P2`), at most 5 rounds (`--max-rounds`).
 - **Reviewers cannot change your files unnoticed.** codex, claude and grok run
   read-only, and agy in an empty scratch directory. dootsabha also compares the
-  working tree and `.git` (HEAD, refs, config, hooks) before and after: a change
+  working tree and `.git` (HEAD, index, config, hooks) before and after: a change
   sets `.meta.tree_changed: true`, exits 5, and the verdict is never `SHIP`.
   Don't edit the tree while a review runs: your own edits trip the same check.
 - **Keep result, brief and progress files out of the working tree.** dootsabha
@@ -105,20 +105,21 @@ dootsabha review --diff main --prior "$R/r1.json" --json > "$R/r2.json"
 Field-by-field detail, the status rules and the JSON shape:
 [references/review-diff.md](references/review-diff.md).
 
-## 4. Run it from Claude Code
+## 4. Run it from an agent
 
-Reviews and councils take minutes and print nothing until they end. A
-foreground Bash call is killed at 2 minutes by default (10 at most).
+Reviews and councils take minutes and print nothing until they end, and most
+agent harnesses kill a foreground command long before that (Claude Code's Bash
+tool: 2 minutes by default, 10 at most).
 
-- **Run `review` and `council` in the background** (`run_in_background: true`),
-  stdout redirected to a file, with `--progress-file`. The task's completion
-  notice is the end signal. The progress file has one JSON line per call; the
-  last line of a finished run is `run_finished`, with its `exit_code`.
+- **Run `review` and `council` in the background** (in Claude Code,
+  `run_in_background: true`), stdout redirected to a file, with
+  `--progress-file`. The progress file has one JSON line per call; the last line
+  of a finished run is `run_finished`, with its `exit_code`.
 - **Never `ps | grep` for liveness**, and never `pkill -f dootsabha`: other runs
   match too. To cancel, `kill` the pid in the progress file's `run_started`.
-- **Budgets:** `--timeout` (default 15m) bounds each agent call;
-  `--session-timeout` (default 75m) the whole run. With grok and a large diff,
-  use `--timeout 25m`.
+- **Budgets:** `--timeout` bounds each agent call, `--session-timeout` the whole
+  run (built-in 15m and 75m; a config file can set others: `dootsabha config
+  show --json`). With grok and a large diff, use `--timeout 25m`.
 - Watching a progress file, or parsing its other events:
   [references/progress-file.md](references/progress-file.md).
 

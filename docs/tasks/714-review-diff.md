@@ -16,21 +16,31 @@ the skill recommended a `/tmp` worktree for reviews.
 
 ## Design
 
-- `review --diff <rev|A..B|A...B>`: reviewers run in parallel, read-only
-  (codex `--sandbox read-only`, claude `dontAsk` + `Read,Grep,Glob`, grok's
-  pinned sandbox, agy `--mode plan` with the diff inline), with the prompt on
-  stdin or in a private file, never argv. One fixed schema in codex strict form.
-- `internal/core/findings.go`: union, host ids, anchors, reconcile, scope,
-  verdict. `internal/core/gitreview.go`: snapshot trees in a throwaway index,
-  range resolution, diffs. `internal/cli/reviewdiff.go`: the round flow, JSON v2.
-- `--prior`: the delta is prior snapshot → current snapshot. A `closed` vote
-  counts only if the flagged line's count in the file dropped; unmentioned
-  findings stay `still_open`; new findings block only within 1 line of a changed
-  hunk. The round cap exits 2 before any provider is built.
+- `review --diff <rev|A..B|A...B>`: reviewers run in parallel with a fixed,
+  read-only argv (codex `--sandbox read-only`; claude `--tools Read,Grep,Glob`,
+  `dontAsk`, `--strict-mcp-config`; grok's pinned sandbox and `--no-memory`; agy
+  `--mode plan` in an empty scratch dir), the prompt on stdin or in a private
+  file, never argv, and one fixed schema in codex strict form. Config flags do
+  not reach a reviewer's argv; each reviewer's process group is reaped on return.
+- `internal/core/findings.go`: union, host ids, reconcile, scope, verdict, and
+  `Delta` (per-file hunks: scope, reach, line moves). `internal/core/gitreview.go`:
+  snapshot trees in a throwaway index with hooks off, `GitState` (HEAD, refs,
+  index, config, hooks, info), range resolution, per-file deltas.
+  `internal/cli/reviewdiff.go`: the round flow, JSON v2.
+- `--prior`: the next round reviews the change since the last round every
+  reviewer completed (`baseline`), so a missed round is reviewed again. A
+  `closed` vote counts only if the fix came within 10 lines of the finding; an
+  unmentioned finding stays `still_open`; a new finding blocks only within 1
+  line of a changed hunk; carried findings move with each delta. A moved base,
+  a refused round as `--prior`, and the round cap exit 2 before any agent runs.
 - `Outcome.InvokeReport`: one ledger entry per reviewer, one repair call for an
   unparseable answer, so all-prose exits 3 and a timeout still exits 4.
 - The outcome guards now also inspect `run*` pipeline functions that take a budget.
 - #45: a Warn when grok runs from a temp dir; README and skill corrected.
+
+Review history: three rounds of `review --diff` on this branch itself (codex +
+grok), four adversarial testers, a takshaka deletion pass, and a four-agent skill
+test (claude, codex, grok, agy each given only the skill and a planted bug).
 
 ## Verification
 

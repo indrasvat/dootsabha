@@ -366,7 +366,7 @@ func runDiffReview(cmd *cobra.Command, args []string, o diffReview) error {
 	} else if stateAfter != stateBefore {
 		// Not snapshotting again: a filter or hook planted in .git/config
 		// would run inside that `git add`.
-		tamper("the repository's HEAD, refs, config, hooks or info files changed while reviewers ran; inspect .git before trusting it")
+		tamper("this checkout's HEAD, index, or git's config, hooks or info files changed while reviewers ran; inspect .git before trusting it")
 	} else if treeAfter, err := repo.Snapshot(ctx); err != nil {
 		checkFailed = true
 	} else if treeAfter != treeBefore {
@@ -399,33 +399,33 @@ func runDiffReview(cmd *cobra.Command, args []string, o diffReview) error {
 			carried = append(carried, f)
 		}
 	} else {
-		// The change since the prior round, or — when that round was not
-		// complete — the change since the baseline, which is what reviewers
-		// were shown. Carried lines are numbered in the prior snapshot, so
-		// they are moved back to the baseline's numbering first.
-		var sinceBaseline, back core.Delta
-		if deltaMode && diffFrom != prior.Meta.Snapshot {
-			sinceBaseline = reviewDelta
-			if back, err = repo.Delta(ctx, diffFrom, prior.Meta.Snapshot); err != nil {
-				return usage("%s", err)
-			}
-			back = back.Inverse()
-		}
-		fixReached := func(f core.Finding) bool {
-			return lineDelta.Reaches(f.File, f.Line) ||
-				(sinceBaseline != nil && sinceBaseline.Reaches(f.File, back.MapLine(f.File, f.Line)))
-		}
+		// The change since the prior round, in the prior snapshot's numbering.
+		// Reached is sticky, so a fix made in a round nobody credited still
+		// counts when a later vote says closed.
+		fixReached := func(f core.Finding) bool { return lineDelta.Reaches(f.File, f.Line) }
 		carried = core.ReconcilePrior(doc.Data.Findings, votes, fixReached, dismiss)
 	}
 	for i := range carried {
 		carried[i].Line = lineDelta.MapLine(carried[i].File, carried[i].Line)
 	}
 	doc.Meta.LastID = max(doc.Meta.LastID, core.MaxFindingID(doc.Data.Findings))
-	inScope := func(file string, line int) bool {
-		if !deltaMode {
-			return reviewDelta.Has(file)
+	// A reviewer the baseline already covers is held to the change since then,
+	// even in a round that is a full review for a reviewer added since.
+	var baseDelta core.Delta
+	if !deltaMode && prior != nil && prior.Meta.Baseline != nil {
+		if baseDelta, err = repo.Delta(ctx, *prior.Meta.Baseline, snapshot); err != nil {
+			return usage("%s", err)
 		}
-		return reviewDelta.TouchesNew(file, line)
+	}
+	inScope := func(f core.Finding) bool {
+		switch {
+		case deltaMode:
+			return reviewDelta.TouchesNew(f.File, f.Line)
+		case baseDelta != nil && slices.Contains(prior.Meta.BaselineReviewers, f.RaisedBy[0]):
+			return baseDelta.TouchesNew(f.File, f.Line)
+		default:
+			return reviewDelta.Has(f.File)
+		}
 	}
 	fresh, outOfScope := core.SplitScope(core.NewFindings(reports, doc.Meta.Round, doc.Meta.LastID), inScope)
 	doc.Meta.LastID = max(doc.Meta.LastID, core.MaxFindingID(fresh, outOfScope))

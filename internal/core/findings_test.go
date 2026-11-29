@@ -146,7 +146,7 @@ func TestVerdict(t *testing.T) {
 
 func TestScopeSplitsOutOfScope(t *testing.T) {
 	in, out := SplitScope([]Finding{{ID: "f1", File: "a.go", Line: 10}, {ID: "f2", File: "b.go", Line: 1}},
-		func(file string, line int) bool { return file == "a.go" })
+		func(f Finding) bool { return f.File == "a.go" })
 	if len(in) != 1 || in[0].ID != "f1" || len(out) != 1 || out[0].ID != "f2" {
 		t.Fatalf("in=%v out=%v", in, out)
 	}
@@ -173,13 +173,6 @@ func TestDeltaScopeReachAndLineMapping(t *testing.T) {
 	}
 	if !d.Has("bin.dat") || d.TouchesNew("bin.dat", 400) || d.Reaches("bin.dat", 400) || d.TouchesNew("other.go", 1) {
 		t.Error("a mode-only or binary change is in the diff, but touches no line: it must not scope or close anything")
-	}
-	// Inverse walks the same change backwards: new numbering → old.
-	inv := d.Inverse()
-	for _, m := range [][2]int{{10, 10}, {31, 30}, {44, 45}, {53, 51}} {
-		if got := inv.MapLine("bank.go", m[0]); got != m[1] {
-			t.Errorf("Inverse.MapLine(bank.go, %d) = %d, want %d", m[0], got, m[1])
-		}
 	}
 	if !d.Reaches("bank.go", 8) || d.Reaches("bank.go", 7) || !d.Reaches("bank.go", 28) || d.Reaches("bank.go", 29) {
 		t.Errorf("Reaches window wrong around 18 (±%d)", closeWindow)
@@ -225,4 +218,28 @@ func TestReviewSchemaIsStrictForCodex(t *testing.T) {
 		}
 	}
 	walk("$", s)
+}
+
+// TestReconcilePriorReachedIsSticky — a fix made in a round whose reviewers did
+// not credit it (a timeout, a reviewer reading stale code) must still let a
+// later closed vote stand, though that later round's own change is elsewhere.
+func TestReconcilePriorReachedIsSticky(t *testing.T) {
+	f := []Finding{{ID: "f1", Severity: "P1", File: "bank.go", Line: 18, Status: StatusOpen}}
+	fixNear := func(Finding) bool { return true }
+	fixElsewhere := func(Finding) bool { return false }
+	// Round 2: the fix lands near f1, but the only reviewer says still_open.
+	r2 := ReconcilePrior(f, map[string][]Vote{"f1": {{Provider: "grok", Status: "still_open"}}}, fixNear, nil)
+	if r2[0].Status != StatusStillOpen || !r2[0].Reached {
+		t.Fatalf("round 2: %+v; want still_open and reached", r2[0])
+	}
+	// Round 3: nothing changes near f1, and both reviewers now say closed.
+	r3 := ReconcilePrior(r2, map[string][]Vote{"f1": {{Provider: "codex", Status: "closed"}, {Provider: "grok", Status: "closed"}}}, fixElsewhere, nil)
+	if r3[0].Status != StatusClosed {
+		t.Fatalf("round 3: %q; a fix reached in round 2 must let round 3's closed votes stand", r3[0].Status)
+	}
+	// Never reached: a closed vote alone is not evidence.
+	never := ReconcilePrior(f, map[string][]Vote{"f1": {{Provider: "codex", Status: "closed"}}}, fixElsewhere, nil)
+	if never[0].Status != StatusStillOpen || never[0].Reached {
+		t.Fatalf("never reached: %+v; want still_open", never[0])
+	}
 }
