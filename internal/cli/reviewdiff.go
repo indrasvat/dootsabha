@@ -108,10 +108,7 @@ var objectID = regexp.MustCompile(`^[0-9a-f]{40}([0-9a-f]{24})?$`)
 // outcome.Exit. TestPipelineCommandsReachExitThroughOutcome inspects this body.
 func runDiffReview(cmd *cobra.Command, args []string, o diffReview) error {
 	start := time.Now()
-	ctx := cmd.Context()
-	if ctx == nil {
-		ctx = context.Background()
-	}
+	ctx := cmd.Context() // cobra always sets one
 	doc := &reviewDoc{
 		Meta: reviewDiffMeta{
 			SchemaVersion: 2, Command: "review", Mode: "diff", ReviewSchema: core.ReviewSchemaVersion,
@@ -207,7 +204,6 @@ func runDiffReview(cmd *cobra.Command, args []string, o diffReview) error {
 		doc.Data.Findings = prior.Data.Findings
 	}
 	if doc.Meta.Round > maxRounds {
-		// Checked before any agent is built, so a capped loop costs nothing.
 		// The verdict stands as the last round left it.
 		stopped := "round_cap"
 		doc.Meta.Stopped = &stopped
@@ -248,7 +244,7 @@ func runDiffReview(cmd *cobra.Command, args []string, o diffReview) error {
 		return usage("snapshot the working tree: %s", err)
 	}
 	snapshot := treeBefore
-	if spec.IsRange {
+	if spec.To != "" {
 		// Reviewers read files from the checkout, so it must be the tree under
 		// review; otherwise they judge one version and the anchors another.
 		if snapshot, err = repo.TreeOf(ctx, spec.To); err != nil {
@@ -319,7 +315,7 @@ func runDiffReview(cmd *cobra.Command, args []string, o diffReview) error {
 	defer budget.Close()
 	outcome := newOutcome(budget)
 	runner := &core.SubprocessRunner{}
-	warnGrokInTempDir(reviewers, true)
+	warnGrokInTempDir(reviewers)
 	progress.runStarted(run{
 		command: "review", agents: reviewers,
 		timeout: budget.PerInvoke(), sessionTimeout: budget.SessionLimit(),
@@ -347,13 +343,7 @@ func runDiffReview(cmd *cobra.Command, args []string, o diffReview) error {
 		for i, name := range reviewers {
 			prov := provs[i]
 			wg.Go(func() {
-				var report *core.Report
-				parse := func(s string) error {
-					r, err := core.ParseReport(s)
-					report = r
-					return err
-				}
-				res, raw, err := outcome.InvokeReport(prov, name, prompt, opts, parse, core.BuildRepairPrompt)
+				report, res, raw, err := outcome.InvokeReport(prov, name, prompt, opts)
 				callErrs[i] = err
 				entries[i] = toReviewerEntry(name, res, report, raw, err)
 				if err == nil {
@@ -390,10 +380,6 @@ func runDiffReview(cmd *cobra.Command, args []string, o diffReview) error {
 	}
 
 	// ── Findings, statuses, verdict: decided here, never by a model ──
-	anchorOf := func(file string, line int) *string {
-		content, _, _ := repo.Show(ctx, snapshot, file)
-		return core.AnchorAt(strings.Split(content, "\n"), line)
-	}
 	votes := map[string][]core.Vote{}
 	for _, nr := range reports {
 		if nr.Report == nil {
@@ -441,7 +427,7 @@ func runDiffReview(cmd *cobra.Command, args []string, o diffReview) error {
 		}
 		return reviewDelta.TouchesNew(file, line)
 	}
-	fresh, outOfScope := core.SplitScope(core.NewFindings(reports, doc.Meta.Round, doc.Meta.LastID, anchorOf), inScope)
+	fresh, outOfScope := core.SplitScope(core.NewFindings(reports, doc.Meta.Round, doc.Meta.LastID), inScope)
 	doc.Meta.LastID = max(doc.Meta.LastID, core.MaxFindingID(fresh, outOfScope))
 	carried = append(carried, fresh...)
 	doc.Data.Findings = carried
@@ -643,10 +629,10 @@ func toReviewerEntry(name string, res *providers.ProviderResult, report *core.Re
 	if err != nil {
 		e.Parse = "failed"
 	}
-	if raw != "" && err != nil {
+	if raw != "" { // only ever set when the answer did not parse
 		e.RawText = &raw
 	}
-	if report != nil && err == nil {
+	if report != nil {
 		e.Notes = report.Notes
 	}
 	if res != nil {

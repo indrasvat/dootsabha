@@ -70,12 +70,8 @@ func TestSnapshotTakesTheDirtyTreeWithoutTouchingTheIndex(t *testing.T) {
 	if !strings.Contains(files, "new.go") || strings.Contains(files, "ignored.txt") {
 		t.Errorf("snapshot tree files = %q; want new.go in, ignored.txt out", files)
 	}
-	content, ok, err := repo.Show(ctx, snap, "bank.go")
-	if err != nil || !ok || !strings.Contains(content, "_ = 1") {
-		t.Errorf("Show(snapshot, bank.go) = %q %v %v; want the unstaged edit", content, ok, err)
-	}
-	if _, ok, err := repo.Show(ctx, snap, "nope.go"); ok || err != nil {
-		t.Errorf("Show of a missing file: ok=%v err=%v; want false, nil", ok, err)
+	if content := gitT(t, dir, "show", snap+":bank.go"); !strings.Contains(content, "_ = 1") {
+		t.Errorf("snapshot's bank.go = %q; want the unstaged edit", content)
 	}
 
 	// The next round's delta is only what changed since the snapshot.
@@ -90,9 +86,6 @@ func TestSnapshotTakesTheDirtyTreeWithoutTouchingTheIndex(t *testing.T) {
 	}
 	if !strings.Contains(delta, "+func Transfer() { _ = 2 }") || strings.Contains(delta, "new.go") {
 		t.Errorf("delta should hold only the fix:\n%s", delta)
-	}
-	if !repo.HasObject(ctx, snap) || repo.HasObject(ctx, strings.Repeat("0", 40)) {
-		t.Error("HasObject wrong")
 	}
 }
 
@@ -115,7 +108,7 @@ func TestResolveDiffSpec(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if s.From != base || s.To != tip || !s.IsRange {
+	if s.From != base || s.To != tip {
 		t.Errorf("A...B = %+v; want merge-base %s → %s", s, base, tip)
 	}
 	s, err = repo.ResolveDiffSpec(ctx, "main..feat")
@@ -129,7 +122,7 @@ func TestResolveDiffSpec(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if s.IsRange || s.To != "" {
+	if s.To != "" {
 		t.Errorf("single rev must diff against the working tree: %+v", s)
 	}
 	for _, bad := range []string{"no-such-branch", "main..nope", "", "--output=/tmp/x"} {

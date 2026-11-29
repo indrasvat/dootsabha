@@ -5,12 +5,6 @@ import (
 	"testing"
 )
 
-func anchorFrom(lines map[string][]string) func(string, int) *string {
-	return func(file string, line int) *string {
-		return AnchorAt(lines[file], line)
-	}
-}
-
 func TestParseReportAcceptsSchemaShapedJSONAndFences(t *testing.T) {
 	raw := "```json\n" + `{"findings":[{"severity":"P0","file":"bank.go","line":18,"claim":"c","failing_scenario":"s","fix":"f"}],"prior":[],"notes":"n"}` + "\n```"
 	r, err := ParseReport(raw)
@@ -47,7 +41,6 @@ func TestParseReportRejectsWhatWouldCorruptTheVerdict(t *testing.T) {
 }
 
 func TestNewFindingsIsAUnionWithHostIDs(t *testing.T) {
-	lines := map[string][]string{"bank.go": {"package bank", "func Transfer(from, to *Account, amt int) error {", "}"}}
 	reports := []NamedReport{
 		{Provider: "codex", Report: &Report{Findings: []ReportedFinding{{Severity: "P0", File: "bank.go", Line: 2, Claim: "a"}}}},
 		{Provider: "grok", Report: &Report{Findings: []ReportedFinding{
@@ -55,7 +48,7 @@ func TestNewFindingsIsAUnionWithHostIDs(t *testing.T) {
 			{Severity: "P2", File: "other.go", Line: 9, Claim: "c"},
 		}}},
 	}
-	got := NewFindings(reports, 2, 4, anchorFrom(lines))
+	got := NewFindings(reports, 2, 4)
 	if len(got) != 3 {
 		t.Fatalf("union lost findings: got %d, want 3", len(got))
 	}
@@ -68,25 +61,18 @@ func TestNewFindingsIsAUnionWithHostIDs(t *testing.T) {
 			t.Errorf("finding %s: status %q round %d", f.ID, f.Status, f.RoundRaised)
 		}
 	}
-	if got[0].Anchor == nil || *got[0].Anchor != "func Transfer(from, to *Account, amt int) error {" {
-		t.Errorf("anchor not recorded from the flagged line: %v", got[0].Anchor)
-	}
-	if got[1].Anchor != nil {
-		t.Errorf("a bare brace must not be an anchor (it would block every close): %q", *got[1].Anchor)
-	}
 	if got[0].RaisedBy[0] != "codex" || got[1].RaisedBy[0] != "grok" {
 		t.Errorf("raised_by not kept: %v %v", got[0].RaisedBy, got[1].RaisedBy)
 	}
 }
 
 func TestReconcilePriorNeedsEvidenceToClose(t *testing.T) {
-	anchor := func(s string) *string { return &s }
 	prior := []Finding{
-		{ID: "f1", Severity: "P0", File: "bank.go", Line: 18, Anchor: anchor("_ = from.Withdraw(amt)"), Status: StatusOpen},
-		{ID: "f2", Severity: "P1", File: "bank.go", Line: 60, Anchor: anchor("_ = from.Withdraw(amt)"), Status: StatusOpen}, // same text, far from the fix
-		{ID: "f3", Severity: "P1", File: "bank.go", Line: 25, Status: StatusStillOpen},                                      // nobody votes
-		{ID: "f4", Severity: "P0", File: "bank.go", Line: 20, Status: StatusOpen},                                           // split vote
-		{ID: "f5", Severity: "P2", File: "bank.go", Line: 20, Status: StatusOpen},                                           // unverified only
+		{ID: "f1", Severity: "P0", File: "bank.go", Line: 18, Status: StatusOpen},
+		{ID: "f2", Severity: "P1", File: "bank.go", Line: 60, Status: StatusOpen},      // far from the fix
+		{ID: "f3", Severity: "P1", File: "bank.go", Line: 25, Status: StatusStillOpen}, // nobody votes
+		{ID: "f4", Severity: "P0", File: "bank.go", Line: 20, Status: StatusOpen},      // split vote
+		{ID: "f5", Severity: "P2", File: "bank.go", Line: 20, Status: StatusOpen},      // unverified only
 		{ID: "f6", Severity: "P1", File: "bank.go", Line: 20, Status: StatusDismissed, DismissReason: "by design"},
 		{ID: "f7", Severity: "P1", File: "gone.go", Line: 3, Status: StatusOpen}, // file deleted
 		{ID: "f8", Severity: "P3", File: "bank.go", Status: StatusClosed},

@@ -27,8 +27,8 @@ type reviewRunner struct {
 
 func (r *reviewRunner) Run(_ context.Context, _ string, args []string, opts ...core.RunOption) (*core.SubprocessResult, error) {
 	r.args = args
-	r.stdin = string(core.StdinOf(opts))
-	r.dir = core.DirOf(opts)
+	dir, stdin := core.RunOptionsOf(opts)
+	r.stdin, r.dir = string(stdin), dir
 	if r.dir != "" {
 		entries, _ := os.ReadDir(r.dir)
 		r.dirEntries = len(entries)
@@ -67,7 +67,7 @@ func TestReviewModeKeepsThePromptOffArgvAndIsReadOnly(t *testing.T) {
 		{
 			name:     "codex",
 			make:     func(c *core.Config, r providers.Runner) providers.Provider { return providers.NewCodexProvider(c, r) },
-			stdout:   `{"type":"item.completed","item":{"id":"i","type":"agent_message","text":` + jsonQuote(answer) + `}}` + "\n",
+			stdout:   `{"type":"item.completed","item":{"id":"i","type":"agent_message","text":` + quote(answer) + `}}` + "\n",
 			readOnly: []string{"--sandbox", "read-only"},
 			banned:   []string{"danger-full-access"},
 			prompt:   func(r *reviewRunner) string { return r.stdin },
@@ -167,10 +167,6 @@ func argAfter(args []string, flag string) string {
 	return ""
 }
 
-func jsonQuote(s string) string {
-	return `"` + strings.ReplaceAll(s, `"`, `\"`) + `"`
-}
-
 // TestGrokReviewUsesStructuredOutputWhenTextIsEmpty — the schema'd answer is
 // the result; an empty free-text field must not fail the call.
 func TestGrokReviewUsesStructuredOutputWhenTextIsEmpty(t *testing.T) {
@@ -210,7 +206,7 @@ func TestReviewModeIgnoresConfigFlagsThatReopenWrites(t *testing.T) {
 	}{}
 	for name, out := range map[string]string{
 		"claude": `{"is_error":false,"result":"d","structured_output":` + answer + `}`,
-		"codex":  `{"type":"item.completed","item":{"id":"i","type":"agent_message","text":` + jsonQuote(answer) + `}}` + "\n",
+		"codex":  `{"type":"item.completed","item":{"id":"i","type":"agent_message","text":` + quote(answer) + `}}` + "\n",
 		"agy":    `{"event":"result","result":{"status":"SUCCESS","response":"d","structured_output":` + answer + `}}` + "\n",
 	} {
 		r := &reviewRunner{stdout: []byte(out)}

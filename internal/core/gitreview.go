@@ -109,9 +109,8 @@ func (r *Repo) Snapshot(ctx context.Context) (string, error) {
 
 // DiffSpec is a resolved --diff argument.
 type DiffSpec struct {
-	From    string // commit the diff starts from
-	To      string // commit it ends at; "" means the working tree
-	IsRange bool
+	From string // commit the diff starts from
+	To   string // commit it ends at; "" means the working tree
 }
 
 // ResolveDiffSpec reads a --diff value the way `git diff` does: "A...B" from
@@ -134,7 +133,7 @@ func (r *Repo) ResolveDiffSpec(ctx context.Context, spec string) (DiffSpec, erro
 		if err != nil {
 			return DiffSpec{}, fmt.Errorf("--diff %s: no merge base: %w", spec, err)
 		}
-		return DiffSpec{From: strings.TrimSpace(from), To: to, IsRange: true}, nil
+		return DiffSpec{From: strings.TrimSpace(from), To: to}, nil
 	}
 	if a, b, ok := strings.Cut(spec, ".."); ok {
 		from, err := r.commit(ctx, a)
@@ -145,7 +144,7 @@ func (r *Repo) ResolveDiffSpec(ctx context.Context, spec string) (DiffSpec, erro
 		if err != nil {
 			return DiffSpec{}, fmt.Errorf("--diff %s: %w", spec, err)
 		}
-		return DiffSpec{From: from, To: to, IsRange: true}, nil
+		return DiffSpec{From: from, To: to}, nil
 	}
 	from, err := r.commit(ctx, spec)
 	if err != nil {
@@ -154,18 +153,14 @@ func (r *Repo) ResolveDiffSpec(ctx context.Context, spec string) (DiffSpec, erro
 	return DiffSpec{From: from}, nil
 }
 
-// commitArg defaults an empty side of a range to HEAD, as git does.
-func (r *Repo) commitArg(rev string) string {
-	if rev == "" {
-		return "HEAD"
-	}
-	return rev
-}
-
-// commit resolves rev to a commit sha. --end-of-options keeps a value that
-// looks like a flag from ever being read as one.
+// commit resolves rev to a commit sha; an empty side of a range is HEAD, as
+// in git. --end-of-options keeps a value that looks like a flag from ever
+// being read as one.
 func (r *Repo) commit(ctx context.Context, rev string) (string, error) {
-	out, err := r.git(ctx, nil, "rev-parse", "--verify", "--quiet", "--end-of-options", r.commitArg(rev)+"^{commit}")
+	if rev == "" {
+		rev = "HEAD"
+	}
+	out, err := r.git(ctx, nil, "rev-parse", "--verify", "--quiet", "--end-of-options", rev+"^{commit}")
 	if err != nil {
 		return "", fmt.Errorf("unknown revision %q", rev)
 	}
@@ -320,20 +315,6 @@ func (r *Repo) TreeOf(ctx context.Context, commit string) (string, error) {
 	return strings.TrimSpace(out), nil
 }
 
-// Show returns file's content in tree-ish rev. A file that is not there is
-// (“”, false, nil); anything else that fails is an error.
-func (r *Repo) Show(ctx context.Context, rev, file string) (string, bool, error) {
-	spec := rev + ":" + file
-	if _, err := r.git(ctx, nil, "cat-file", "-e", spec); err != nil {
-		return "", false, nil
-	}
-	out, err := r.git(ctx, nil, "cat-file", "-p", spec)
-	if err != nil {
-		return "", false, err
-	}
-	return out, true, nil
-}
-
 // InWorkingTree reports whether path lies inside the working tree and is not
 // ignored by git, so a snapshot would pick it up. A review's own files (its
 // result, brief, prior result or progress file) must not, or they become part
@@ -424,11 +405,4 @@ func ResolveExisting(path string) string {
 		rest = filepath.Join(filepath.Base(dir), rest)
 		dir = parent
 	}
-}
-
-// HasObject reports whether sha is in the object store (a snapshot from an
-// earlier round may have been pruned).
-func (r *Repo) HasObject(ctx context.Context, sha string) bool {
-	_, err := r.git(ctx, nil, "cat-file", "-e", "--end-of-options", sha)
-	return err == nil
 }

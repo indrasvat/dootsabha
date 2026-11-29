@@ -60,7 +60,7 @@ MOCK_CODEX_REVIEW=$(answer "$P0") run p0 --diff main --reviewers codex,grok
 check "planted P0: exit 0 (a FIX verdict is a completed review)" '[ "$(rc p0)" = 0 ]'
 check "planted P0: verdict FIX" '[ "$(q p0 .data.verdict)" = FIX ]'
 check "planted P0: id f1, raised_by codex, status open" \
-  '[ "$(q p0 '"'"'.data.findings[0] | "\(.id) \(.raised_by|join(",")) \(.status) \(.anchor)"'"'"')" = "f1 codex open _ = from.Withdraw(amt)" ]'
+  '[ "$(q p0 '"'"'.data.findings[0] | "\(.id) \(.raised_by|join(",")) \(.status) \(.file):\(.line)"'"'"')" = "f1 codex open bank.go:4" ]'
 check "planted P0: meta is JSON v2 with a snapshot" '[ "$(q p0 .meta.schema_version)" = 2 ] && [ "$(q p0 '"'"'.meta.snapshot|length'"'"')" = 40 ]'
 check "planted P0: one JSON document" 'onedoc p0'
 

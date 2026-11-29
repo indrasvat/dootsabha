@@ -7,7 +7,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"unicode"
 )
 
 // Finding statuses. A reviewer may only report closed, still_open or
@@ -110,13 +109,12 @@ type Vote struct {
 }
 
 // Finding is a finding as dootsabha records it: the model's fields plus the id,
-// anchor, provenance and status that dootsabha owns.
+// provenance and status that dootsabha owns.
 type Finding struct {
 	ID              string   `json:"id"`
 	Severity        string   `json:"severity"`
 	File            string   `json:"file"`
 	Line            int      `json:"line"`
-	Anchor          *string  `json:"anchor"`
 	Claim           string   `json:"claim"`
 	FailingScenario string   `json:"failing_scenario"`
 	Fix             string   `json:"fix"`
@@ -221,27 +219,9 @@ func requireKeys(raw []byte, where string, keys ...string) error {
 	return nil
 }
 
-// minAnchorLen keeps trivial lines out of anchors. A line like "}" or "return
-// nil" says nothing about which code a finding is about.
-const minAnchorLen = 8
-
-// AnchorAt returns the trimmed text of 1-based line in lines, or nil when the
-// line does not exist or is too generic to identify the code it flags.
-func AnchorAt(lines []string, line int) *string {
-	if line < 1 || line > len(lines) {
-		return nil
-	}
-	a := strings.TrimSpace(lines[line-1])
-	if len(a) < minAnchorLen || !strings.ContainsFunc(a, unicode.IsLetter) {
-		return nil
-	}
-	return &a
-}
-
 // NewFindings turns this round's reports into findings: a union, never
-// deduplicated, numbered from startID+1 in reviewer order. anchorOf reads the
-// flagged line from the snapshot under review.
-func NewFindings(reports []NamedReport, round, startID int, anchorOf func(file string, line int) *string) []Finding {
+// deduplicated, numbered from startID+1 in reviewer order.
+func NewFindings(reports []NamedReport, round, startID int) []Finding {
 	var out []Finding
 	next := startID
 	for _, nr := range reports {
@@ -255,7 +235,6 @@ func NewFindings(reports []NamedReport, round, startID int, anchorOf func(file s
 				Severity:        rf.Severity,
 				File:            rf.File,
 				Line:            rf.Line,
-				Anchor:          anchorOf(rf.File, rf.Line),
 				Claim:           rf.Claim,
 				FailingScenario: rf.FailingScenario,
 				Fix:             rf.Fix,
@@ -430,16 +409,8 @@ func (d Delta) Has(file string) bool {
 // TouchesNew reports whether line (new-side numbering) is within scopeSlack of
 // a changed range: whether a new finding there is about this change.
 func (d Delta) TouchesNew(file string, line int) bool {
-	hs, ok := d[file]
-	if !ok {
-		return false
-	}
-	for _, h := range hs {
-		end := h.NewStart + h.NewCount - 1
-		if h.NewCount == 0 {
-			end = h.NewStart + 1 // a deletion sits between NewStart and NewStart+1
-		}
-		if line >= h.NewStart-scopeSlack && line <= end+scopeSlack {
+	for _, h := range d[file] {
+		if near(h.NewStart, h.NewCount, line, scopeSlack) {
 			return true
 		}
 	}
@@ -449,20 +420,22 @@ func (d Delta) TouchesNew(file string, line int) bool {
 // Reaches reports whether the change came within closeWindow lines of line
 // (old-side numbering) in file.
 func (d Delta) Reaches(file string, line int) bool {
-	hs, ok := d[file]
-	if !ok {
-		return false
-	}
-	for _, h := range hs {
-		end := h.OldStart + h.OldCount - 1
-		if h.OldCount == 0 {
-			end = h.OldStart + 1 // an insertion sits between OldStart and OldStart+1
-		}
-		if line >= h.OldStart-closeWindow && line <= end+closeWindow {
+	for _, h := range d[file] {
+		if near(h.OldStart, h.OldCount, line, closeWindow) {
 			return true
 		}
 	}
 	return false
+}
+
+// near reports whether line is within slack of the range start..start+count-1.
+// A count of 0 is a pure insertion or deletion, between start and start+1.
+func near(start, count, line, slack int) bool {
+	end := start + count - 1
+	if count == 0 {
+		end = start + 1
+	}
+	return line >= start-slack && line <= end+slack
 }
 
 // Inverse is the same change seen backwards, new side to old.

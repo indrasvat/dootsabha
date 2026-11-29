@@ -79,23 +79,14 @@ func stdinFile(data []byte) (*os.File, error) {
 	return f, nil
 }
 
-// DirOf returns the working directory opts would set ("" = inherit), for
-// tests that fake a Runner.
-func DirOf(opts []RunOption) string {
+// RunOptionsOf returns the working directory ("" = inherit) and stdin that opts
+// would set, for tests that fake a Runner.
+func RunOptionsOf(opts []RunOption) (dir string, stdin []byte) {
 	c := &runConfig{}
 	for _, o := range opts {
 		o(c)
 	}
-	return c.dir
-}
-
-// StdinOf returns what opts would send to stdin, for tests that fake a Runner.
-func StdinOf(opts []RunOption) []byte {
-	c := &runConfig{}
-	for _, o := range opts {
-		o(c)
-	}
-	return c.stdin
+	return c.dir, c.stdin
 }
 
 // WithEnv sets the subprocess environment. Overrides the default (os.Environ()).

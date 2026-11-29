@@ -40,7 +40,6 @@ and states the size. Narrow `--diff`, or review in parts.
     "verdict": "FIX",
     "findings": [{
       "id": "f2", "severity": "P1", "file": "bank.go", "line": 18,
-      "anchor": "to.Balance += amt",
       "claim": "…", "failing_scenario": "…", "fix": "…",
       "raised_by": ["codex"], "status": "still_open", "round_raised": 1,
       "votes": [{"provider": "codex", "status": "still_open", "evidence": "bank.go:18 …"}]
@@ -64,9 +63,9 @@ and states the size. Narrow `--diff`, or review in parts.
 - `stopped` is `null` for a review that ran. Anything else (`round_cap`, `usage`,
   `config`) means no reviewer ran, and such a document is refused as `--prior`.
 - `findings[]` holds every finding still tracked, from all rounds, in id order.
-  dootsabha sets `id`, `anchor` (the flagged line's text, or `null` when it is too
-  generic to identify code), `raised_by`, `status`, `round_raised`, `votes`, and
-  `dismiss_reason` (present only on a dismissed finding).
+  dootsabha sets `id`, `raised_by`, `status`, `round_raised`, `votes`, and
+  `dismiss_reason` (present only on a dismissed finding), and keeps `line`
+  current as later fixes move the code.
 - `reviewers[].notes` is free text from each reviewer. It never affects the verdict.
 - `reviewers[].parse` is `ok`, `failed` (no answer in the schema, even after one
   repair call; `raw_text` holds what it said) or `not_run`.

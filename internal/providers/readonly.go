@@ -7,19 +7,9 @@ import (
 	"strings"
 )
 
-// Review mode (InvokeOptions.ReadOnly) runs an agent so it can read the
-// repository but not change it, with the prompt kept off argv. Each provider
-// maps that onto its own CLI; the flags below were verified live against
-// codex 0.172.0, claude 2.1.332, agy 1.5.18 and grok 1.0.92 (issue #44):
-//
-//	codex   exec --sandbox read-only, prompt on stdin, --output-schema FILE
-//	claude  --permission-mode dontAsk --allowedTools Read,Grep,Glob, prompt on
-//	        stdin, --json-schema JSON, answer in .structured_output
-//	grok    --sandbox read-only (always), --prompt-file FILE, --json-schema JSON,
-//	        answer in the result event's structured_output
-//	agy     --mode plan, stream-json input on stdin, --json-schema FILE, answer
-//	        in the result event's structured_output. agy has no enforced
-//	        read-only mode; the caller checks the working tree instead.
+// Helpers for review mode (InvokeOptions.ReadOnly). Each provider's own Invoke
+// says how it maps that onto its CLI; all four were verified live against
+// codex 0.172.0, claude 2.1.332, agy 1.5.18 and grok 1.0.92 (issue #44).
 
 // privateFile writes data to a 0600 temp file and returns its path and a
 // cleanup. The CLIs that take a file path (codex's and agy's schema, grok's
