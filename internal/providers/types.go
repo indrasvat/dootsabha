@@ -28,6 +28,14 @@ type InvokeOptions struct {
 	Model    string        // override default model (empty = use config default)
 	MaxTurns int           // max agent turns (0 = no limit)
 	Timeout  time.Duration // per-invocation timeout (0 = use config default)
+
+	// ReadOnly runs the agent for a review: it may read the repository but not
+	// write it, and the prompt travels on stdin or in a private file, never in
+	// argv. Each provider's Invoke says how its CLI does that.
+	ReadOnly bool
+	// Schema asks the CLI for output in this JSON schema. When the CLI returns
+	// it, Content is that JSON document; otherwise Content is the reply text.
+	Schema []byte
 }
 
 // ProviderResult holds the structured output of a successful provider invocation.

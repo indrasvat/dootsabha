@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Simulates codex CLI for smoke tests — no API calls (emits JSONL event stream)
 set -euo pipefail
-PROMPT=""
+MOCK_ARGV=("$@")
+PROMPT="" SCHEMA="" STDIN_PROMPT=""
 while [[ $# -gt 0 ]]; do
   case $1 in
     exec) shift ;;
@@ -14,9 +15,12 @@ while [[ $# -gt 0 ]]; do
     # assertion was checking a flag name rather than the text under test.
     --model|-m) shift 2 ;;
     -c) shift 2 ;;  # config overrides like model_reasoning_effort=medium
+    --output-schema) SCHEMA="$2"; shift 2 ;;
+    -) STDIN_PROMPT=1; shift ;;  # review mode: the prompt is on stdin
     *) PROMPT="${PROMPT:-$1}"; shift ;;
   esac
 done
+[[ -n "$STDIN_PROMPT" ]] && PROMPT=$(cat)
 
 # Test hook: simulate a slow provider so timeout scoping can be exercised
 # end-to-end (GitHub issue #20). Unset in normal runs, so this is a no-op.
@@ -27,7 +31,15 @@ sleep "${MOCK_CODEX_DELAY:-0}"
 # so multi-line input is the normal case, not an edge case.
 json_str() { python3 -c 'import json,sys; sys.stdout.write(json.dumps(sys.stdin.read()))'; }
 
-TEXT_JSON=$(printf '%s' "Mock: $PROMPT" | json_str)
+if [[ -n "$SCHEMA" ]]; then
+  # shellcheck source=SCRIPTDIR/review-mock.sh
+  source "$(dirname "$0")/review-mock.sh"
+  [[ -s "$SCHEMA" ]] || { echo "mock codex: schema file missing" >&2; exit 2; }
+  review_answer codex "$PROMPT"
+  TEXT_JSON=$(printf '%s' "$ANSWER" | json_str)
+else
+  TEXT_JSON=$(printf '%s' "Mock: $PROMPT" | json_str)
+fi
 echo '{"type":"thread.started","thread_id":"mock-thread-1"}'
 echo '{"type":"turn.started"}'
 printf '{"type":"item.completed","item":{"id":"item_0","type":"agent_message","text":%s}}\n' "$TEXT_JSON"

@@ -1,0 +1,411 @@
+package core
+
+import (
+	"context"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+)
+
+func gitT(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	cmd := exec.Command("git", args...)
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), "GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@t", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@t")
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git %v: %v\n%s", args, err, out)
+	}
+	return strings.TrimSpace(string(out))
+}
+
+func writeT(t *testing.T, dir, name, content string) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// newRepoT makes a repo with one commit on main.
+func newRepoT(t *testing.T) string {
+	t.Helper()
+	isolateGitEnv(t)
+	dir := t.TempDir()
+	gitT(t, dir, "init", "-q", "-b", "main")
+	writeT(t, dir, ".gitignore", "ignored.txt\n")
+	writeT(t, dir, "bank.go", "package bank\n\nfunc Transfer() {}\n")
+	gitT(t, dir, "add", ".gitignore", "bank.go")
+	gitT(t, dir, "commit", "-q", "-m", "base")
+	return dir
+}
+
+func TestSnapshotTakesTheDirtyTreeWithoutTouchingTheIndex(t *testing.T) {
+	ctx := context.Background()
+	dir := newRepoT(t)
+	writeT(t, dir, "bank.go", "package bank\n\nfunc Transfer() { _ = 1 }\n") // unstaged edit
+	writeT(t, dir, "new.go", "package bank\n")                               // untracked
+	writeT(t, dir, "ignored.txt", "secret\n")                                // ignored
+	statusBefore := gitT(t, dir, "status", "--porcelain")
+	indexBefore, _ := os.ReadFile(filepath.Join(dir, ".git", "index"))
+
+	repo, err := OpenRepo(ctx, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	snap, err := repo.Snapshot(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if got := gitT(t, dir, "status", "--porcelain"); got != statusBefore {
+		t.Errorf("snapshot changed git status:\nbefore %q\nafter  %q", statusBefore, got)
+	}
+	if indexAfter, _ := os.ReadFile(filepath.Join(dir, ".git", "index")); string(indexAfter) != string(indexBefore) {
+		t.Error("snapshot rewrote the repo's index")
+	}
+	files := gitT(t, dir, "ls-tree", "--name-only", snap)
+	if !strings.Contains(files, "new.go") || strings.Contains(files, "ignored.txt") {
+		t.Errorf("snapshot tree files = %q; want new.go in, ignored.txt out", files)
+	}
+	if content := gitT(t, dir, "show", snap+":bank.go"); !strings.Contains(content, "_ = 1") {
+		t.Errorf("snapshot's bank.go = %q; want the unstaged edit", content)
+	}
+
+	// The next round's delta is only what changed since the snapshot.
+	writeT(t, dir, "bank.go", "package bank\n\nfunc Transfer() { _ = 2 }\n")
+	snap2, err := repo.Snapshot(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	delta, err := repo.Diff(ctx, snap, snap2, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(delta, "+func Transfer() { _ = 2 }") || strings.Contains(delta, "new.go") {
+		t.Errorf("delta should hold only the fix:\n%s", delta)
+	}
+}
+
+func TestResolveDiffSpec(t *testing.T) {
+	ctx := context.Background()
+	dir := newRepoT(t)
+	base := gitT(t, dir, "rev-parse", "HEAD")
+	gitT(t, dir, "checkout", "-q", "-b", "feat")
+	writeT(t, dir, "bank.go", "package bank\n\nfunc Transfer() { _ = 3 }\n")
+	gitT(t, dir, "commit", "-qam", "feat")
+	tip := gitT(t, dir, "rev-parse", "HEAD")
+	gitT(t, dir, "checkout", "-q", "main")
+	writeT(t, dir, "other.go", "package bank\n")
+	gitT(t, dir, "add", "other.go")
+	gitT(t, dir, "commit", "-qm", "main moves on")
+	gitT(t, dir, "checkout", "-q", "feat")
+	repo, _ := OpenRepo(ctx, dir)
+
+	s, err := repo.ResolveDiffSpec(ctx, "main...feat")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.From != base || s.To != tip {
+		t.Errorf("A...B = %+v; want merge-base %s → %s", s, base, tip)
+	}
+	s, err = repo.ResolveDiffSpec(ctx, "main..feat")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.From != gitT(t, dir, "rev-parse", "main") || s.To != tip {
+		t.Errorf("A..B = %+v", s)
+	}
+	s, err = repo.ResolveDiffSpec(ctx, "main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.To != "" {
+		t.Errorf("single rev must diff against the working tree: %+v", s)
+	}
+	for _, bad := range []string{"no-such-branch", "main..nope", "", "--output=/tmp/x"} {
+		if _, err := repo.ResolveDiffSpec(ctx, bad); err == nil {
+			t.Errorf("ResolveDiffSpec(%q) accepted", bad)
+		}
+	}
+}
+
+// isolateGitEnv unsets every GIT_* variable for the test. Run from a git hook
+// (lefthook's pre-push), git exports GIT_DIR and friends, and a fixture's
+// `git init` and `commit` would act on the outer repository instead.
+func isolateGitEnv(t *testing.T) {
+	t.Helper()
+	for _, kv := range os.Environ() {
+		name, _, _ := strings.Cut(kv, "=")
+		if strings.HasPrefix(name, "GIT_") {
+			t.Setenv(name, "") // restored after the test
+			_ = os.Unsetenv(name)
+		}
+	}
+}
+
+func TestOpenRepoOutsideARepoFails(t *testing.T) {
+	isolateGitEnv(t)
+	if _, err := OpenRepo(context.Background(), t.TempDir()); err == nil {
+		t.Fatal("OpenRepo outside a git repo should fail")
+	}
+}
+
+// TestReviewFilesMustStayOutOfTheTree — a result, brief or progress file inside
+// the working tree would become part of the change under review.
+func TestReviewFilesMustStayOutOfTheTree(t *testing.T) {
+	ctx := context.Background()
+	dir := newRepoT(t)
+	repo, _ := OpenRepo(ctx, dir)
+	outside := t.TempDir()
+	cases := map[string]bool{
+		filepath.Join(dir, "r1.json"):           true,  // not yet created, still in the tree
+		filepath.Join(dir, "ignored.txt"):       false, // gitignored
+		filepath.Join(dir, ".git", "r1.json"):   false, // git's own directory
+		filepath.Join(outside, "r1.json"):       false,
+		filepath.Join(dir, "sub", "brief.md"):   true,
+		filepath.Join(dir, "..", "sibling.txt"): false,
+	}
+	for p, want := range cases {
+		got, err := repo.InWorkingTree(ctx, p)
+		if err != nil || got != want {
+			t.Errorf("InWorkingTree(%s) = %v, %v; want %v", p, got, err, want)
+		}
+	}
+
+	f, err := os.Create(filepath.Join(dir, "r1.json")) // what `> r1.json` does first
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = f.Close() }()
+	if rel, err := repo.FileInTree(ctx, f); err != nil || rel != "r1.json" {
+		t.Errorf("FileInTree(redirect into the tree) = %q, %v; want r1.json", rel, err)
+	}
+	g, _ := os.Create(filepath.Join(outside, "r1.json"))
+	defer func() { _ = g.Close() }()
+	if rel, _ := repo.FileInTree(ctx, g); rel != "" {
+		t.Errorf("FileInTree(outside) = %q; want none", rel)
+	}
+	tracked, err := os.OpenFile(filepath.Join(dir, "bank.go"), os.O_WRONLY|os.O_APPEND, 0) // what `>> bank.go` does
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tracked.Close() }()
+	if rel, _ := repo.FileInTree(ctx, tracked); rel != "bank.go" {
+		t.Errorf("FileInTree(redirect onto a tracked file) = %q; want bank.go", rel)
+	}
+}
+
+// TestDeltaReadsAwkwardPathsPerFile — paths with spaces, tabs, quotes and
+// non-ASCII, and a hunk line that looks like a "+++" header, all fooled a
+// parser that read paths out of patch text.
+func TestDeltaReadsAwkwardPathsPerFile(t *testing.T) {
+	ctx := context.Background()
+	dir := newRepoT(t)
+	names := []string{"parse rules.go", "tab\there.go", `quo"te.go`, "ünï.go", "doc.md"}
+	for _, n := range names {
+		writeT(t, dir, n, "one\ntwo\nthree\nfour\nfive\nsix\nseven\neight\n")
+	}
+	gitT(t, dir, "add", "--", ".")
+	gitT(t, dir, "commit", "-qm", "files")
+	repo, _ := OpenRepo(ctx, dir)
+	before, _ := repo.Snapshot(ctx)
+	for _, n := range names[:4] {
+		writeT(t, dir, n, "one\ntwo\nTHREE\nfour\nfive\nsix\nseven\neight\n")
+	}
+	writeT(t, dir, "doc.md", "one\n++ example\nthree\nfour\nfive\nsix\nseven\nEIGHT\n")
+	after, _ := repo.Snapshot(ctx)
+	d, err := repo.Delta(ctx, before, after)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range names[:4] {
+		if !d.TouchesNew(n, 3) {
+			t.Errorf("%q: line 3 changed but is not touched (delta %v)", n, d)
+		}
+	}
+	if !d.TouchesNew("doc.md", 8) || len(d["doc.md"]) != 2 {
+		t.Errorf("doc.md: a '+++' line inside a hunk broke the second hunk: %+v", d["doc.md"])
+	}
+	if len(d) != 5 {
+		t.Errorf("delta files = %d, want 5: %v", len(d), d)
+	}
+}
+
+// TestSnapshotRunsNoHooks — the repo's hooks must not run when dootsabha takes
+// a snapshot: post-index-change fires on any index write, even a temp index.
+func TestSnapshotRunsNoHooks(t *testing.T) {
+	ctx := context.Background()
+	dir := newRepoT(t)
+	marker := filepath.Join(t.TempDir(), "hook-ran")
+	hook := filepath.Join(dir, ".git", "hooks", "post-index-change")
+	if err := os.WriteFile(hook, []byte("#!/bin/sh\ntouch "+marker+"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeT(t, dir, "new.go", "package bank\n")
+	repo, _ := OpenRepo(ctx, dir)
+	if _, err := repo.Snapshot(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(marker); err == nil {
+		t.Fatal("the post-index-change hook ran during a snapshot")
+	}
+}
+
+// TestGitStateSeesWhatASnapshotCannot — a write to .git/config, a hook or a
+// ref leaves the working tree's snapshot unchanged; GitState must differ.
+func TestGitStateSeesWhatASnapshotCannot(t *testing.T) {
+	ctx := context.Background()
+	repo, _ := OpenRepo(ctx, newRepoT(t))
+	cases := map[string]func(dir string){
+		"config": func(dir string) { gitT(t, dir, "config", "filter.evil.clean", "touch /tmp/x") },
+		"hook": func(dir string) {
+			_ = os.WriteFile(filepath.Join(dir, ".git", "hooks", "pre-commit"), []byte("#!/bin/sh\n"), 0o755)
+		},
+		"a commit": func(dir string) { gitT(t, dir, "commit", "-q", "--allow-empty", "-m", "by a reviewer") },
+	}
+	for name, change := range cases {
+		before, err := repo.GitState(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		change(repo.Root)
+		after, _ := repo.GitState(ctx)
+		if after == before {
+			t.Errorf("%s: GitState did not change", name)
+		}
+	}
+	if s, _ := repo.Snapshot(ctx); !repo.IsTree(ctx, s) || repo.IsTree(ctx, gitT(t, repo.Root, "rev-parse", "HEAD")) {
+		t.Error("IsTree must accept a snapshot tree and reject a commit")
+	}
+}
+
+// TestGitStateSeesAStagedHunk — a hunk staged and the file restored leaves the
+// working tree unchanged, but the next commit would carry it, unreviewed.
+func TestGitStateSeesAStagedHunk(t *testing.T) {
+	ctx := context.Background()
+	dir := newRepoT(t)
+	repo, _ := OpenRepo(ctx, dir)
+	before, _ := repo.GitState(ctx)
+	orig, _ := os.ReadFile(filepath.Join(dir, "bank.go"))
+	writeT(t, dir, "bank.go", string(orig)+"// evil\n")
+	gitT(t, dir, "add", "bank.go")
+	writeT(t, dir, "bank.go", string(orig))
+	if after, _ := repo.GitState(ctx); after == before {
+		t.Fatal("a staged hunk did not change GitState")
+	}
+}
+
+// TestInWorkingTreeSeesACaseVariantPath — on a case-insensitive filesystem
+// (macOS default) "/Repo/x" and "/repo/x" are the same file.
+func TestInWorkingTreeSeesACaseVariantPath(t *testing.T) {
+	ctx := context.Background()
+	dir := newRepoT(t)
+	upper := strings.ToUpper(dir)
+	if _, err := os.Stat(upper); err != nil {
+		t.Skip("filesystem is case-sensitive")
+	}
+	repo, _ := OpenRepo(ctx, dir)
+	if in, err := repo.InWorkingTree(ctx, filepath.Join(upper, "prog.json")); err != nil || !in {
+		t.Fatalf("InWorkingTree(case variant) = %v, %v; want true", in, err)
+	}
+}
+
+// TestGitStateDoesNotBlockOnAFIFO — a FIFO in the hooks directory (shared
+// tooling uses them) has no writer; reading it would hang the review forever.
+func TestGitStateDoesNotBlockOnAFIFO(t *testing.T) {
+	ctx := context.Background()
+	dir := newRepoT(t)
+	if err := syscall.Mkfifo(filepath.Join(dir, ".git", "hooks", "pipe"), 0o644); err != nil {
+		t.Skip("mkfifo:", err)
+	}
+	repo, _ := OpenRepo(ctx, dir)
+	done := make(chan error, 1)
+	go func() { _, err := repo.GitState(ctx); done <- err }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("GitState blocked on a FIFO in .git/hooks")
+	}
+}
+
+// TestGitStateIgnoresOtherWorktreesRefs — refs are shared by every worktree.
+// A branch moved elsewhere (another worktree, a fetch, another agent) must not
+// read as this review's reviewer changing the repository.
+func TestGitStateIgnoresOtherWorktreesRefs(t *testing.T) {
+	ctx := context.Background()
+	dir := newRepoT(t)
+	gitT(t, dir, "branch", "other")
+	wt := filepath.Join(t.TempDir(), "wt")
+	gitT(t, dir, "worktree", "add", "-q", wt, "other")
+	repo, _ := OpenRepo(ctx, dir)
+	before, _ := repo.GitState(ctx)
+	gitT(t, wt, "commit", "-q", "--allow-empty", "-m", "elsewhere")
+	gitT(t, dir, "tag", "v-elsewhere", "other")
+	if after, _ := repo.GitState(ctx); after != before {
+		t.Fatal("a commit in another worktree changed this checkout's GitState")
+	}
+}
+
+// TestGitStateIsBoundedOnAHugeHooksTarget — a hooks directory symlinked to a
+// big tree (planted, or a shared hooks dir) must not make the state check read
+// everything under it: the review would hang or run out of memory.
+func TestGitStateIsBoundedOnAHugeHooksTarget(t *testing.T) {
+	ctx := context.Background()
+	dir := newRepoT(t)
+	big := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(big, "deep", "deeper"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	f, _ := os.Create(filepath.Join(big, "huge.bin"))
+	_ = f.Truncate(64 << 20) // 64 MiB, sparse
+	_ = f.Close()
+	writeT(t, filepath.Join(big, "deep", "deeper"), "nested", "x")
+	hooks := filepath.Join(dir, ".git", "hooks")
+	if err := os.RemoveAll(hooks); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(big, hooks); err != nil {
+		t.Fatal(err)
+	}
+	repo, _ := OpenRepo(ctx, dir)
+	before, err := repo.GitState(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(before) > 4<<20 {
+		t.Fatalf("GitState read %d bytes; a hooks target must be digested in bounded size", len(before))
+	}
+	// A hook file changing at the top level is still seen.
+	writeT(t, big, "pre-commit", "#!/bin/sh\n")
+	if after, _ := repo.GitState(ctx); after == before {
+		t.Fatal("a new hook in the symlinked hooks dir was not seen")
+	}
+}
+
+// TestSnapshotHonoursCancellationThroughAFilter — a repo's clean filter runs
+// inside the snapshot's `git add`. When the context ends, the whole process
+// group must go: exec.CommandContext kills git but waits on a filter child that
+// still holds the output pipe.
+func TestSnapshotHonoursCancellationThroughAFilter(t *testing.T) {
+	dir := newRepoT(t)
+	gitT(t, dir, "config", "filter.slow.clean", "sleep 30; cat")
+	writeT(t, dir, ".gitattributes", "*.slow filter=slow\n")
+	writeT(t, dir, "a.slow", "x\n")
+	repo, _ := OpenRepo(context.Background(), dir)
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	if _, err := repo.Snapshot(ctx); err == nil {
+		t.Fatal("snapshot through a 30s filter finished inside a 300ms budget")
+	}
+	if d := time.Since(start); d > 10*time.Second {
+		t.Fatalf("snapshot took %s after its context ended; the filter outlived cancellation", d)
+	}
+}

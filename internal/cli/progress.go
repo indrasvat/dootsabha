@@ -91,6 +91,14 @@ func resolveProgress(args []string) progressTarget {
 			t.protected[name] = info
 		}
 	}
+	// review --diff reads these; emptying one would destroy the round's input.
+	for _, in := range [][2]string{{"prior", "--prior"}, {"purva", "--prior"}, {"brief", "--brief"}, {"saar", "--brief"}} {
+		if p, err := fs.GetString(in[0]); err == nil && p != "" {
+			if info, err := os.Stat(p); err == nil {
+				t.protected["the "+in[1]+" file"] = info
+			}
+		}
+	}
 	cfg, _ := fs.GetString("config")
 	if cfg == "" {
 		cfg, _ = core.UserConfigPath() // LoadConfig reads this when --config is empty
@@ -158,6 +166,21 @@ func startProgress(cmd *cobra.Command) error {
 	}
 	progress = p
 	return nil
+}
+
+// progressPath is the progress file this run will write, or "".
+func progressPath() string {
+	progressMu.Lock()
+	defer progressMu.Unlock()
+	return target.path
+}
+
+// vetoProgress drops the progress file before it is opened, so a run refused
+// for where that file is never empties it, not even at exit.
+func vetoProgress() {
+	progressMu.Lock()
+	defer progressMu.Unlock()
+	target.path = ""
 }
 
 // endProgress writes run_finished and holds progressMu until the process

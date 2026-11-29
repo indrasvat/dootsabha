@@ -251,6 +251,36 @@ html:not(.js) .vB .tui s{display:none}
 .vB .flow .res span{font-weight:600}
 .vB .flow .x0{background:#E8F3EA;border-color:#C3DFC9;color:#1E6B3A}
 .vB .flow .bk{background:var(--pen);border-color:var(--pen);color:#fff}
+
+/* Rounds that converge: one dot per finding, round by round, until nothing blocks. */
+.vB section.ruled{border-bottom:1px solid var(--rule)}
+.vB .conv{display:grid;grid-template-columns:minmax(0,.8fr) minmax(0,1.2fr);gap:28px 64px;align-items:center}
+.vB .conv .lead2{margin:0;color:var(--ink-2);font-size:17px;max-width:34ch}
+.vB .conv .over{display:flex;flex-wrap:wrap;gap:6px;margin-top:18px}
+.vB .conv .over code{font-family:var(--mono);font-size:12px;padding:4px 9px;border-radius:7px;background:var(--rule)}
+.vB .rds{list-style:none;margin:0;padding:0;display:grid;gap:10px}
+.vB .rd{display:grid;grid-template-columns:44px minmax(0,1fr) auto;grid-template-rows:auto auto;gap:4px 16px;align-items:center;background:var(--sheet);border-radius:14px;padding:14px 18px;box-shadow:0 1px 0 var(--rule);opacity:0;transform:translateY(8px);transition:opacity .6s ease,transform .7s cubic-bezier(.22,1,.36,1)}
+.vB .rds.go .rd{opacity:1;transform:none}
+.vB .rds.go .rd:nth-child(2){transition-delay:.7s}.vB .rds.go .rd:nth-child(3){transition-delay:1.4s}.vB .rds.go .rd:nth-child(4){transition-delay:2.1s}
+.vB .rd>b{grid-row:span 2;font-family:var(--dsp);font-weight:400;font-size:38px;line-height:1;color:var(--ink-2)}
+.vB .rd .dots{display:flex;flex-wrap:wrap;gap:5px}
+.vB .rd .dots i{width:12px;height:12px;border-radius:50%;border:1.5px dashed var(--rule)}
+.vB .rd .dots .o{background:var(--pen);border:1.5px solid var(--pen)}
+.vB .rd .dots .c{background:#E8F3EA;border:1.5px solid var(--ok)}
+.vB .rd .dots .d{background:var(--rule);border:1.5px solid #B9B2A3}
+.vB .rd .vd{grid-row:span 2;font-family:var(--mono);font-size:12.5px;font-weight:600;letter-spacing:.06em;border-radius:999px;padding:5px 12px;color:#fff}
+.vB .rd .vd.fix{background:var(--pen)}
+.vB .rd .vd.ship{background:var(--ok)}
+.vB .rd small{font-family:var(--mono);font-size:12px;color:var(--ink-2)}
+.vB .rd small em{font-style:normal;color:var(--ink)}
+.vB .legend{display:flex;flex-wrap:wrap;gap:4px 16px;margin:14px 0 0;padding:0;list-style:none;font-family:var(--mono);font-size:11.5px;color:var(--ink-2)}
+.vB .legend li{display:inline-flex;align-items:center;gap:6px}
+.vB .legend i{width:10px;height:10px;border-radius:50%}
+@media (max-width:860px){.vB .conv{grid-template-columns:minmax(0,1fr)}}
+.vB .rd .dots{grid-column:2;grid-row:1}
+.vB .rd small{grid-column:2;grid-row:2}
+.vB .rd .vd{grid-column:3;grid-row:1/span 2}
+@media (max-width:520px){.vB .rd{grid-template-columns:30px minmax(0,1fr) auto;padding:12px 14px;gap:6px 12px}.vB .rd>b{font-size:28px}.vB .rd small{grid-column:2/span 2}.vB .rd .vd{grid-row:1;align-self:start;font-size:11px;padding:3px 9px}.vB .rd .dots{gap:4px}.vB .rd .dots i{width:9px;height:9px}}
 .vB .flow .res small{font-size:11px;color:var(--ink-2)}
 .vB .term .q{color:#C9A7FF}.vB .term .nn{color:#F2B544}.vB .term .fnn{color:#7FD8A0}.vB .term .c{color:#8E8A9C;font-style:italic}
 .vB pre{margin:0;background:var(--ink);color:#CFCBD8;border-radius:12px;padding:16px;font-family:var(--mono);font-size:12.5px;line-height:1.75;overflow-x:auto}
@@ -367,6 +397,24 @@ html:not(.js) .vB .tui s{display:none}
     </div>
   </div></section>
 
+  <section class="band ruled"><div class="wrap conv">
+    <div>
+      <p class="k2">for the loop</p>
+      <h3 class="sh">Reviews that end. <span>Rounds that converge.</span></h3>
+      <p class="lead2">Round one reads the whole change. After that, reviewers see only your fix. A closed vote counts only where the fix reached, and a new blocker must sit on a line it touched.</p>
+      <div class="over"><code>review --diff main</code><code>--prior r1.json</code><code>--dismiss f13="…"</code></div>
+    </div>
+    <div>
+      <ol class="rds" data-anim aria-label="Four review rounds of one real change: 11 open findings, then 1, then 1, then none blocking">
+        <li class="rd"><b>1</b><span class="dots"><i class="o"></i><i class="o"></i><i class="o"></i><i class="o"></i><i class="o"></i><i class="o"></i><i class="o"></i><i class="o"></i><i class="o"></i><i class="o"></i><i class="o"></i><i></i><i></i></span><span class="vd fix">FIX</span><small><em>the whole change</em> · codex 6, grok 5</small></li>
+        <li class="rd"><b>2</b><span class="dots"><i class="c"></i><i class="c"></i><i class="c"></i><i class="c"></i><i class="c"></i><i class="c"></i><i class="c"></i><i class="c"></i><i class="c"></i><i class="c"></i><i class="c"></i><i class="o"></i><i></i></span><span class="vd fix">FIX</span><small><em>only the fix</em> · 11 closed, 1 new on a line it touched</small></li>
+        <li class="rd"><b>3</b><span class="dots"><i class="c"></i><i class="c"></i><i class="c"></i><i class="c"></i><i class="c"></i><i class="c"></i><i class="c"></i><i class="c"></i><i class="c"></i><i class="c"></i><i class="c"></i><i class="c"></i><i class="o"></i></span><span class="vd fix">FIX</span><small><em>only the next fix</em> · 1 closed, 1 new</small></li>
+        <li class="rd"><b>4</b><span class="dots"><i class="c"></i><i class="c"></i><i class="c"></i><i class="c"></i><i class="c"></i><i class="c"></i><i class="c"></i><i class="c"></i><i class="c"></i><i class="c"></i><i class="c"></i><i class="c"></i><i class="d"></i></span><span class="vd ship">SHIP</span><small><em>a dismissal, with its reason</em> · no agent called</small></li>
+      </ol>
+      <ul class="legend"><li><i style="background:var(--pen)"></i>blocks</li><li><i style="background:#E8F3EA;border:1.5px solid var(--ok)"></i>closed by a fix</li><li><i style="background:var(--rule);border:1.5px solid #B9B2A3"></i>dismissed</li><li>a real run · claude driving, codex and grok reviewing</li></ul>
+    </div>
+  </div></section>
+
   <section class="band"><div class="wrap live">
     <div>
       <p class="k2">for the human watching</p>
@@ -395,7 +443,7 @@ html:not(.js) .vB .tui s{display:none}
     <h3 class="sh">A contract, <span>not a chat.</span></h3>
     <div class="contract" data-anim>
       <div><code>--json</code><p>Exactly one document on stdout. Logs stay on stderr.</p></div>
-      <div><code>schema_version: 1</code><p>On every JSON document. Fields are added, never renamed.</p></div>
+      <div><code>review --diff</code><p>Read-only reviewers, findings as data. dootsabha, not a model, says SHIP or FIX.</p></div>
       <div><code>exit 0 2 3 4 5 6</code><p>One code per caller action. Branch on it; never parse prose.</p></div>
       <div><code>--progress-file</code><p>NDJSON to tail while it runs. The last line holds the exit code.</p></div>
       <div><code>status --json</code><p>Which agents are installed and answering, before you plan.</p></div>
@@ -421,20 +469,19 @@ html:not(.js) .vB .tui s{display:none}
       <div class="zero"><div><b>0</b>keys to rotate</div><div><b>0</b>gateways</div><div><b>0</b>new bills</div></div>
     </div>
     <div class="tile"><h4>Made for <span>agents</span>, not eyeballs.</h4>
-<pre class="term"><i>$</i> dootsabha sabha --agents codex,grok \
---json --progress-file run.ndjson \
-"$(git diff main)" &gt; verdict.json</pre>
+<pre class="term"><i>$</i> R=$(git rev-parse --git-dir)  <span class="c"># results stay out of the tree</span>
+<i>$</i> dootsabha review --diff main --json \
+--progress-file $R/r1.ndjson &gt; $R/r1.json</pre>
       <div class="flow" data-anim>
-        <div class="sg"><b>dispatch</b><div><span><i style="background:var(--codex)"></i>codex <em>ok</em></span><span><i style="background:var(--grok)"></i>grok <em>ok</em></span></div></div>
+        <div class="sg"><b>snapshot</b><div><span>working tree <em>read-only</em></span></div></div>
         <div class="sg"><b>review</b><div><span><i style="background:var(--codex)"></i>codex <em>ok</em></span><span><i style="background:var(--grok)"></i>grok <em>ok</em></span></div></div>
-        <div class="sg"><b>synthesis</b><div><span><i style="background:var(--codex)"></i>codex · chair <em>ok</em></span></div></div>
-        <div class="sg res"><b>finished</b><div><span class="x0">exit 0</span><span class="bk">BLOCK</span><small>the run worked; the diff didn't</small></div></div>
+        <div class="sg"><b>tree check</b><div><span>unchanged <em>ok</em></span></div></div>
+        <div class="sg res"><b>finished</b><div><span class="x0">exit 0</span><span class="bk">FIX</span><small>the run worked; the diff didn't</small></div></div>
       </div>
-<pre class="term"><span class="q">case</span> $? <span class="q">in</span>
-  <span class="nn">0|5</span>) jq .synthesis verdict.json ;;  <span class="c"># 5: one agent down</span>
-  <span class="nn">4</span>)   <span class="fnn">retry</span> --timeout 20m ;;
-  <span class="nn">3</span>)   dootsabha status ;;
-  <span class="nn">2|6</span>) <span class="fnn">fix_the_call</span> ;;
+<pre class="term"><span class="q">case</span> $(jq -r .data.verdict $R/r1.json) <span class="q">in</span>
+  <span class="nn">FIX</span>)  <span class="fnn">fix</span>; dootsabha review --diff main --prior $R/r1.json ;;
+  <span class="nn">SHIP</span>) <span class="fnn">merge</span> ;;
+  <span class="nn">INCOMPLETE</span>) jq .errors $R/r1.json ;;  <span class="c"># a reviewer failed</span>
 <span class="q">esac</span></pre>
     </div>
   </div></section>

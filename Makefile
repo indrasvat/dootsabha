@@ -83,6 +83,7 @@ test-plugins: build-mock-plugins build-plugins ## L3: Plugin smoke tests (mock +
 test-agent: build ## L5: Agent workflow tests (mock providers — offline, deterministic)
 	@printf "$(COLOR_BLUE)>> Running L5 agent workflow tests...$(COLOR_RESET)\n"
 	@bash scripts/test-agent-workflow.sh
+	@bash scripts/test-review-diff.sh
 
 .PHONY: test-all
 test-all: test test-race test-binary test-agent ## Run all test layers (L4 is shux — see .shux/scripts/)

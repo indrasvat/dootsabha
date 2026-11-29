@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
+	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -138,6 +140,9 @@ func (p *AgyProvider) Invoke(ctx context.Context, prompt string, opts InvokeOpti
 	if opts.Model != "" {
 		model = opts.Model
 	}
+	if opts.ReadOnly {
+		return p.invokeReview(ctx, pc, model, prompt, opts)
+	}
 	printTimeout := agyPrintTimeout(ctx)
 
 	// --model and --print-timeout are pinned only when दूतसभा actually emits one,
@@ -208,6 +213,113 @@ func (p *AgyProvider) Invoke(ctx context.Context, prompt string, opts InvokeOpti
 		TokensOut: agyCount(resp.Usage.OutputTokens),
 		// CostUSD stays 0 — agy reports no cost in any output format.
 	}, nil
+}
+
+// invokeReview runs agy for a review: the prompt as one stream-json event on
+// stdin, --mode plan, the schema from a file, and the answer from the result
+// event. Verified on agy 1.5.18: `--print=` must be attached, or --print takes
+// the next flag as its value; the input event is
+// {"event":"user","message":{"content":…}}.
+//
+// --mode plan is only a prompt prefix in agy, not enforcement, and nothing
+// else in agy stops a write. So agy runs in an empty scratch directory: the
+// diff rides in the prompt, agy needs nothing from the repository, and a write
+// lands in the scratch directory rather than in the checkout. The caller's
+// working-tree check stays as the backstop.
+func (p *AgyProvider) invokeReview(ctx context.Context, pc core.ProviderConfig, model, prompt string, opts InvokeOptions) (*ProviderResult, error) {
+	event, err := json.Marshal(map[string]any{"event": "user", "message": map[string]string{"content": prompt}})
+	if err != nil {
+		return nil, fmt.Errorf("agy invoke: %w", err)
+	}
+	args := []string{"--print=", "--mode", "plan", "--input-format", "stream-json", "--output-format", "stream-json"}
+	if model != "" {
+		args = append(args, "--model", model)
+	}
+	if pt := agyPrintTimeout(ctx); pt != "" {
+		args = append(args, "--print-timeout", pt)
+	}
+	if opts.Schema != nil {
+		path, cleanup, err := privateFile("agy-schema", opts.Schema)
+		if err != nil {
+			return nil, fmt.Errorf("agy invoke: %w", err)
+		}
+		defer cleanup()
+		args = append(args, "--json-schema", path)
+	}
+	// No config flags: one could reopen auto-approval or change the mode.
+
+	slog.Debug("agy review invoke", "binary", pc.Binary, "model", model, "prompt_len", len(prompt))
+	// Resolved here, from the caller's directory: a relative binary such as
+	// ./tools/agy-wrapper would not be found from the scratch directory.
+	// A bare name is looked up on PATH, which the directory does not change.
+	binary := pc.Binary
+	if strings.ContainsRune(binary, filepath.Separator) && !filepath.IsAbs(binary) {
+		if binary, err = filepath.Abs(binary); err != nil {
+			return nil, fmt.Errorf("agy invoke: %w", err)
+		}
+	}
+	scratch, err := os.MkdirTemp("", "dootsabha-agy-review-")
+	if err != nil {
+		return nil, fmt.Errorf("agy invoke: %w", err)
+	}
+	defer os.RemoveAll(scratch) //nolint:errcheck
+	res, err := p.runner.Run(ctx, binary, args, core.WithStdin(append(event, '\n')), core.WithDir(scratch), core.WithReapGroup())
+	if err != nil {
+		return nil, fmt.Errorf("agy invoke: %w", err)
+	}
+	result := parseAgyStream(res.Stdout)
+	if res.ExitCode != 0 {
+		if result != nil && strings.TrimSpace(result.Error) != "" {
+			return nil, fmt.Errorf("agy: %s", core.TruncateString(strings.TrimSpace(result.Error), agyErrorMaxBytes))
+		}
+		return nil, fmt.Errorf("agy: %s", agyFailureMessage(nil, res.Stderr, res.ExitCode))
+	}
+	if result == nil {
+		return nil, fmt.Errorf("agy invoke: no result event in stream")
+	}
+	content := strings.TrimSpace(result.Response)
+	if opts.Schema != nil && hasJSON(result.StructuredOutput) {
+		content = string(result.StructuredOutput)
+	}
+	if content == "" {
+		if msg := strings.TrimSpace(result.Error); msg != "" {
+			return nil, fmt.Errorf("agy: %s", core.TruncateString(msg, agyErrorMaxBytes))
+		}
+		return nil, fmt.Errorf("agy invoke: empty response")
+	}
+	return &ProviderResult{
+		Content:   content,
+		Duration:  res.Duration,
+		Model:     model,
+		SessionID: result.ConversationID,
+		TokensIn:  agyCount(result.Usage.InputTokens),
+		TokensOut: agyCount(result.Usage.OutputTokens),
+	}, nil
+}
+
+// agyStreamResult is the `result` of agy's final stream-json event: the print
+// envelope plus the schema'd answer.
+type agyStreamResult struct {
+	agyResponse
+	StructuredOutput json.RawMessage `json:"structured_output"`
+}
+
+// parseAgyStream returns the last result event's payload, or nil. Other events
+// (init, step_update) and malformed lines are skipped.
+func parseAgyStream(data []byte) *agyStreamResult {
+	var last *agyStreamResult
+	for line := range bytes.SplitSeq(data, []byte("\n")) {
+		var ev struct {
+			Event  string          `json:"event"`
+			Result agyStreamResult `json:"result"`
+		}
+		if json.Unmarshal(bytes.TrimSpace(line), &ev) != nil || ev.Event != "result" {
+			continue
+		}
+		r := ev.Result
+		last = &r
+	}
+	return last
 }
 
 // agyFailureMessage picks the most informative text for a non-zero exit. In JSON

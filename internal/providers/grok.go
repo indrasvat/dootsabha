@@ -88,8 +88,22 @@ func (p *GrokProvider) Invoke(ctx context.Context, prompt string, opts InvokeOpt
 	effort, rest := extractGrokEffort(pc.Flags)
 	rest = stripPinnedFlags(rest)
 
-	args := []string{
-		"-p", prompt,
+	// grok is always sandboxed read-only, so review mode only moves the prompt
+	// off argv: into a private file grok opens itself.
+	promptArgs := []string{"-p", prompt}
+	if opts.ReadOnly {
+		path, cleanup, err := privateFile("grok-prompt", []byte(prompt))
+		if err != nil {
+			return nil, fmt.Errorf("grok invoke: %w", err)
+		}
+		defer cleanup()
+		// --no-memory: grok's cross-session memory (in the real GROK_HOME,
+		// which auth needs) made it review the code as an earlier round saw
+		// it, not the files in front of it. A review must be independent.
+		promptArgs = []string{"--prompt-file", path, "--no-memory"}
+		rest = dropFlags(rest, nil, []string{"--no-memory"})
+	}
+	args := append(promptArgs, //nolint:gocritic // promptArgs is built for this call alone
 		"--output-format", grokOutputFormat,
 		"-m", model,
 		"--reasoning-effort", effort,
@@ -99,9 +113,13 @@ func (p *GrokProvider) Invoke(ctx context.Context, prompt string, opts InvokeOpt
 		"--no-plan",
 		"--no-subagents",
 		"--no-auto-update",
-	}
+	)
 	if opts.MaxTurns > 0 {
 		args = append(args, "--max-turns", strconv.Itoa(opts.MaxTurns))
+	}
+	if opts.Schema != nil {
+		args = append(args, "--json-schema", string(opts.Schema))
+		rest = dropFlags(rest, []string{"--json-schema"}, nil)
 	}
 	args = append(args, rest...)
 
@@ -111,7 +129,11 @@ func (p *GrokProvider) Invoke(ctx context.Context, prompt string, opts InvokeOpt
 	}
 
 	slog.Debug("grok invoke", "binary", pc.Binary, "model", model, "effort", effort, "prompt_len", len(prompt))
-	res, err := p.runner.Run(ctx, pc.Binary, args, core.WithEnv(env))
+	runOpts := []core.RunOption{core.WithEnv(env)}
+	if opts.ReadOnly {
+		runOpts = append(runOpts, core.WithReapGroup())
+	}
+	res, err := p.runner.Run(ctx, pc.Binary, args, runOpts...)
 	if err != nil {
 		return nil, fmt.Errorf("grok invoke: %w", err)
 	}
@@ -134,12 +156,15 @@ func (p *GrokProvider) Invoke(ctx context.Context, prompt string, opts InvokeOpt
 	if res.ExitCode != 0 {
 		return nil, fmt.Errorf("grok: %s", grokFailureMessage(res))
 	}
-	if strings.TrimSpace(last.Result) == "" {
+	content := last.Result
+	if opts.Schema != nil && hasJSON(last.StructuredOutput) {
+		content = string(last.StructuredOutput) // the answer, even when the text result is empty
+	}
+	if strings.TrimSpace(content) == "" {
 		return nil, fmt.Errorf("grok invoke: empty response")
 	}
-
 	result := &ProviderResult{
-		Content:   last.Result,
+		Content:   content,
 		Duration:  res.Duration,
 		CostUSD:   last.TotalCostUSD,
 		TokensIn:  last.Usage.InputTokens,
@@ -219,6 +244,9 @@ type grokResult struct {
 	Usage        grokUsage                 `json:"usage"`
 	ModelUsage   map[string]grokModelUsage `json:"modelUsage"`
 	Errors       []string                  `json:"errors"`
+	// StructuredOutput is the --json-schema answer. snake_case here; grok's
+	// `--output-format json` spells it structuredOutput (verified on 1.0.92).
+	StructuredOutput json.RawMessage `json:"structured_output"`
 }
 
 // errorMessage renders the failure text for an is_error result, falling back to

@@ -1,18 +1,24 @@
 #!/usr/bin/env bash
 # Simulates claude CLI for smoke tests — no API calls
 set -euo pipefail
-PROMPT="" FORMAT="" MODEL="claude-opus-4-8" ERROR=""
+MOCK_ARGV=("$@")
+PROMPT="" FORMAT="" MODEL="claude-opus-4-8" ERROR="" SCHEMA="" STDIN_PROMPT=""
 while [[ $# -gt 0 ]]; do
   case $1 in
-    -p) PROMPT="$2"; shift 2 ;;
+    # `-p` with no value reads the prompt from stdin (review mode).
+    -p) if [[ $# -gt 1 && "$2" != -* ]]; then PROMPT="$2"; shift 2; else STDIN_PROMPT=1; shift; fi ;;
     --output-format) FORMAT="$2"; shift 2 ;;
     --model) MODEL="$2"; shift 2 ;;
     --dangerously-skip-permissions) shift ;;
     --no-session-persistence) shift ;;
+    --permission-mode|--allowedTools|--tools) shift 2 ;;
+    --strict-mcp-config) shift ;;
+    --json-schema) SCHEMA="$2"; shift 2 ;;
     --error) ERROR="$2"; shift 2 ;;  # test hook: force error
     *) PROMPT="${PROMPT:-$1}"; shift ;;
   esac
 done
+[[ -n "$STDIN_PROMPT" ]] && PROMPT=$(cat)
 
 # Test hook: simulate a slow provider so timeout scoping can be exercised
 # end-to-end (GitHub issue #20). Unset in normal runs, so this is a no-op.
@@ -24,6 +30,17 @@ sleep "${MOCK_CLAUDE_DELAY:-0}"
 json_str() { python3 -c 'import json,sys; sys.stdout.write(json.dumps(sys.stdin.read()))'; }
 
 [[ -n "$ERROR" ]] && { echo "Error: $ERROR" >&2; exit 3; }
+if [[ -n "$SCHEMA" ]]; then
+  # shellcheck source=SCRIPTDIR/review-mock.sh
+  source "$(dirname "$0")/review-mock.sh"
+  review_answer claude "$PROMPT"
+  if [[ -n "$REVIEW_PROSE" ]]; then
+    printf '{"is_error":false,"result":%s,"session_id":"mock_123","structured_output":null}\n' "$(printf '%s' "$ANSWER" | json_str)"
+  else
+    printf '{"is_error":false,"result":"done","session_id":"mock_123","total_cost_usd":0.002,"structured_output":%s}\n' "$ANSWER"
+  fi
+  exit 0
+fi
 if [ "$FORMAT" = "json" ]; then
   RESULT_JSON=$(printf '%s' "Mock: $PROMPT" | json_str)
   MODEL_JSON=$(printf '%s' "$MODEL" | json_str)

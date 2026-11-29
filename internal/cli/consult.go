@@ -73,6 +73,7 @@ Exit codes: 0 success, 2 bad command, 3 provider failed, 4 timeout, 6 config err
 			if err != nil {
 				return &ExitError{Code: core.ExitUsage, Message: err.Error()}
 			}
+			warnGrokInTempDir([]string{agent})
 
 			rc := output.NewRenderContext(os.Stdout, jsonOutput)
 

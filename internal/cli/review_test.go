@@ -29,10 +29,19 @@ func TestReviewCommandFlags(t *testing.T) {
 		if cmd.Name() != "review" {
 			continue
 		}
-		required := []string{"author", "kartaa", "reviewer", "pareekshak", "model"}
+		required := []string{
+			"author", "kartaa", "reviewer", "pareekshak", "model",
+			"diff", "antar", "prior", "purva", "reviewers", "sameekshak", "brief", "saar",
+			"fail-on", "seema", "dismiss", "tyaag", "max-rounds", "avadhi",
+		}
 		for _, flag := range required {
 			if cmd.Flags().Lookup(flag) == nil {
 				t.Errorf("review command missing flag --%s", flag)
+			}
+		}
+		for _, alias := range []string{"antar", "purva", "sameekshak", "saar", "seema", "tyaag", "avadhi"} {
+			if !cmd.Flags().Lookup(alias).Hidden {
+				t.Errorf("--%s should be hidden", alias)
 			}
 		}
 		// kartaa and pareekshak should be hidden

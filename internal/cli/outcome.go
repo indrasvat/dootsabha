@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
 
 	"github.com/indrasvat/dootsabha/internal/core"
 	"github.com/indrasvat/dootsabha/internal/providers"
@@ -29,6 +30,7 @@ import (
 // half-finish. TestOutcomeConsumesEveryResultError enforces the second half.
 type Outcome struct {
 	budget *core.Budget
+	mu     sync.Mutex // review --diff runs its reviewers in parallel
 	calls  []call
 }
 
@@ -76,7 +78,68 @@ func (o *Outcome) record(provider, scope string, err error) {
 	if scope == "" {
 		scope = deadlineScope(err)
 	}
+	o.mu.Lock()
+	defer o.mu.Unlock()
 	o.calls = append(o.calls, call{provider: provider, scope: scope, err: err})
+}
+
+// InvokeReport runs one reviewer whose answer must parse as a review report,
+// and records it as ONE entry: a success only if an answer parsed.
+//
+// An answer that does not parse gets one repair call, carrying only that
+// answer. If the repair parses, the reviewer succeeded; if not, it failed with
+// the parse error, so a run where every reviewer answered in prose exits 3
+// ("nothing usable"), not 0. A deadline on either call is recorded as such,
+// so it still exits 4. raw is the unparsed answer, kept for the caller; res
+// carries what the calls cost, success or not.
+func (o *Outcome) InvokeReport(prov providers.Provider, name, prompt string, opts providers.InvokeOptions,
+) (report *core.Report, res *providers.ProviderResult, raw string, err error) {
+	attempt := func(stage, p string) (*providers.ProviderResult, string, error) {
+		ctx, cancel := o.budget.Step()
+		defer cancel()
+		scope := o.budget.ScopeOf(ctx)
+		var r *providers.ProviderResult
+		callErr := progress.call(stage, name, scope, func() (err error) {
+			r, err = prov.Invoke(ctx, p, opts)
+			return err
+		})
+		if callErr != nil {
+			// Carries the scope to the caller's errors[] entry, as the engine's
+			// results carry it for council.
+			callErr = &scopedError{scope: scope, err: callErr}
+		}
+		return r, scope, callErr
+	}
+
+	res, scope, err := attempt("review", prompt)
+	if err != nil {
+		o.record(name, scope, err)
+		return nil, nil, "", err
+	}
+	if report, perr := core.ParseReport(res.Content); perr == nil {
+		o.record(name, scope, nil)
+		return report, res, "", nil
+	}
+	raw = res.Content
+	first := res
+	res, scope, err = attempt("repair", core.BuildRepairPrompt(raw))
+	if err != nil {
+		o.record(name, scope, err)
+		return nil, first, raw, err
+	}
+	// One reviewer, two calls: report what both cost.
+	res.Duration += first.Duration
+	res.CostUSD += first.CostUSD
+	res.TokensIn += first.TokensIn
+	res.TokensOut += first.TokensOut
+	report, perr := core.ParseReport(res.Content)
+	if perr != nil {
+		err = fmt.Errorf("%s answered outside the review schema, and the repair did too: %w", name, perr)
+		o.record(name, "", err)
+		return nil, res, raw, err // raw: the reviewer's own words, not the failed rewrite
+	}
+	o.record(name, scope, nil)
+	return report, res, "", nil
 }
 
 // AddDispatches, AddReviews and AddSynthesis fold the engine's results into the

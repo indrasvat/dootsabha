@@ -95,6 +95,7 @@ Exit codes: 0 success, 2 bad command, 3 provider failed, 4 timeout, 5 partial re
 			if err := validateAgentNames([]string{author}, "--author"); err != nil {
 				return err
 			}
+			warnGrokInTempDir(append([]string{author}, reviewerNames...))
 
 			cfg, err := core.LoadConfig(configFile)
 			if err != nil {

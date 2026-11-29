@@ -37,7 +37,56 @@ type RunOption func(*runConfig)
 type runConfig struct {
 	env         []string
 	dir         string
+	stdin       []byte
+	reapGroup   bool
 	gracePeriod time.Duration
+}
+
+// WithReapGroup kills the child's whole process group as soon as the child
+// exits. A review checks the working tree right after its reviewers return, so
+// a background process a reviewer left behind must not write after that check.
+func WithReapGroup() RunOption {
+	return func(c *runConfig) {
+		c.reapGroup = true
+	}
+}
+
+// WithStdin sends data to the subprocess's stdin. Used to keep a prompt (and
+// the diff in it) out of argv, where any local user can read it with ps.
+func WithStdin(data []byte) RunOption {
+	return func(c *runConfig) {
+		c.stdin = data
+	}
+}
+
+// stdinFile writes data to a private temp file, unlinks it, and returns it
+// positioned at the start. Unlinked at once, so nothing is left on disk even if
+// the process dies.
+func stdinFile(data []byte) (*os.File, error) {
+	f, err := os.CreateTemp("", "dootsabha-stdin-")
+	if err != nil {
+		return nil, err
+	}
+	_ = os.Remove(f.Name())
+	if _, err := f.Write(data); err != nil {
+		_ = f.Close()
+		return nil, err
+	}
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		_ = f.Close()
+		return nil, err
+	}
+	return f, nil
+}
+
+// RunOptionsOf returns the working directory ("" = inherit) and stdin that opts
+// would set, for tests that fake a Runner.
+func RunOptionsOf(opts []RunOption) (dir string, stdin []byte) {
+	c := &runConfig{}
+	for _, o := range opts {
+		o(c)
+	}
+	return c.dir, c.stdin
 }
 
 // WithEnv sets the subprocess environment. Overrides the default (os.Environ()).
@@ -135,6 +184,23 @@ func (r *SubprocessRunner) Run(ctx context.Context, binary string, args []string
 	}
 	cmd.Stdout = outW
 	cmd.Stderr = errW
+	if cfg.stdin != nil {
+		// An unlinked temp file, not a reader: given an io.Reader, os/exec
+		// feeds a pipe from a goroutine that cmd.Wait() waits for, and a
+		// descendant that keeps stdin open without reading would block that
+		// feed past the pipe buffer — the same hang the output pipes avoid by
+		// being *os.File. A file is read to EOF and never blocks a writer.
+		in, err := stdinFile(cfg.stdin)
+		if err != nil {
+			_ = outR.Close()
+			_ = outW.Close()
+			_ = errR.Close()
+			_ = errW.Close()
+			return nil, fmt.Errorf("subprocess stdin %q: %w", binary, err)
+		}
+		defer in.Close() //nolint:errcheck
+		cmd.Stdin = in
+	}
 
 	var stdoutBuf, stderrBuf syncBuffer
 	defer func() {
@@ -193,6 +259,11 @@ func (r *SubprocessRunner) Run(ctx context.Context, binary string, args []string
 
 	select {
 	case err := <-waitCh:
+		if cfg.reapGroup {
+			// The leader is gone; anything it left in its group dies with it,
+			// so nothing writes after the caller has checked the result.
+			_ = syscall.Kill(-pgid, syscall.SIGKILL)
+		}
 		drain()
 		elapsed := time.Since(start)
 		exitCode := exitCodeFromErr(err)

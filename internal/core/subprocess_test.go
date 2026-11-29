@@ -340,3 +340,50 @@ func TestRunReturnsWhenAGrandchildEscapesTheProcessGroup(t *testing.T) {
 			"makes every timeout unbounded")
 	}
 }
+
+// TestSubprocessRunner_WithStdin — a prompt sent on stdin arrives whole, even
+// past a pipe buffer (a review prompt carries the diff, up to 256 KiB).
+func TestSubprocessRunner_WithStdin(t *testing.T) {
+	r := &SubprocessRunner{}
+	data := []byte(strings.Repeat("diff line\n", 30000)) // ~300 KB
+	res, err := r.Run(context.Background(), "wc", []string{"-c"}, WithStdin(data))
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if got := strings.TrimSpace(string(res.Stdout)); got != "300000" {
+		t.Fatalf("child read %s bytes from stdin, want 300000", got)
+	}
+}
+
+// TestSubprocessRunner_StdinHeldByGrandchildDoesNotHang — the child exits at
+// once while a detached grandchild keeps stdin open and never reads it. With a
+// reader-fed pipe, Wait would block on the feeder; Run must still return.
+func TestSubprocessRunner_StdinHeldByGrandchildDoesNotHang(t *testing.T) {
+	r := &SubprocessRunner{}
+	data := []byte(strings.Repeat("x", 1<<20))
+	start := time.Now()
+	_, err := r.Run(context.Background(), "sh", []string{"-c", "(sleep 30 >/dev/null 2>&1 &) ; exit 0"}, WithStdin(data))
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if d := time.Since(start); d > 10*time.Second {
+		t.Fatalf("Run took %s; a grandchild holding stdin must not block it", d)
+	}
+}
+
+// TestSubprocessRunner_WithReapGroupKillsLeftovers — a reviewer that leaves a
+// background writer behind must not write after Run returns: the review checks
+// the working tree right then.
+func TestSubprocessRunner_WithReapGroupKillsLeftovers(t *testing.T) {
+	dir := t.TempDir()
+	late := filepath.Join(dir, "late.txt")
+	script := "(sleep 1; echo late > " + late + ") & exit 0"
+	r := &SubprocessRunner{}
+	if _, err := r.Run(context.Background(), "sh", []string{"-c", script}, WithReapGroup()); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(2 * time.Second)
+	if _, err := os.Stat(late); err == nil {
+		t.Fatal("a background child wrote after Run returned; the group was not reaped")
+	}
+}

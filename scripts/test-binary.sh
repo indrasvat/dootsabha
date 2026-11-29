@@ -495,5 +495,40 @@ else
   fail "session timeout produced unparseable stdout: $TIMEOUT_JSON"
 fi
 
+# Test 20 (issue #45): grok from a temp dir warns on stderr (its read-only
+# sandbox can write there); --json keeps stdout one document; no warning elsewhere.
+ABS_BINARY="$PWD/$BINARY" ABS_GROK="$PWD/$MOCK_DIR/mock-grok"
+TMP_CWD=$(mktemp -d)
+# The negative case needs a directory known to be outside every temp root. The
+# checkout itself may be under /tmp (a CI clone), so use $HOME, and skip the
+# case when even that is under a temp root.
+mkdir -p "$HOME/.cache"
+OUT_CWD=$(mktemp -d "$HOME/.cache/dootsabha-tempdir-check.XXXX")
+case "$(cd "$OUT_CWD" && pwd -P)" in
+  /tmp/*|/private/tmp/*|/var/tmp/*|/private/var/*|"$(cd "${TMPDIR:-/tmp}" && pwd -P)"/*) SKIP_NEG=1 ;;
+  *) SKIP_NEG="" ;;
+esac
+GROK_ERR=$(cd "$TMP_CWD" && DOOTSABHA_PROVIDERS_GROK_BINARY="$ABS_GROK" "$ABS_BINARY" consult --agent grok --config /dev/null "hi" 2>&1 >/dev/null || true)
+if grep -q "sandbox can write under temp directories" <<<"$GROK_ERR"; then
+  pass "grok in a temp dir: warning on stderr"
+else
+  fail "grok in a temp dir: no warning (stderr: $GROK_ERR)"
+fi
+GROK_JSON=$(cd "$TMP_CWD" && DOOTSABHA_PROVIDERS_GROK_BINARY="$ABS_GROK" "$ABS_BINARY" consult --agent grok --json --config /dev/null "hi" 2>/dev/null || true)
+if python3 -c 'import json,sys; json.load(sys.stdin)' <<<"$GROK_JSON" 2>/dev/null; then
+  pass "grok in a temp dir --json: stdout is one JSON document"
+else
+  fail "grok in a temp dir --json: stdout is not one document: $GROK_JSON"
+fi
+GROK_ERR=$(cd "$OUT_CWD" && DOOTSABHA_PROVIDERS_GROK_BINARY="$ABS_GROK" "$ABS_BINARY" consult --agent grok --config /dev/null "hi" 2>&1 >/dev/null || true)
+if [[ -n "$SKIP_NEG" ]]; then
+  pass "grok outside temp dirs: skipped, \$HOME is under a temp root here"
+elif grep -q "sandbox can write" <<<"$GROK_ERR"; then
+  fail "grok outside temp dirs: warned anyway"
+else
+  pass "grok outside temp dirs: no warning"
+fi
+rmdir "$TMP_CWD" "$OUT_CWD"
+
 printf "\nResults: %d passed, %d failed\n" "$PASS" "$FAIL"
 [[ "$FAIL" -eq 0 ]]

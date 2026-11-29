@@ -73,11 +73,33 @@ func (p *CodexProvider) Invoke(ctx context.Context, prompt string, opts InvokeOp
 		flags = stripCodexModelFlags(flags)
 		args = append(args, "--model", model)
 	}
+	var runOpts []core.RunOption
+	if opts.ReadOnly {
+		// The argv is fixed apart from the reasoning effort: a config flag
+		// could otherwise widen the sandbox (danger-full-access is the
+		// default, `-c sandbox_mode=…` another spelling) or add a writable dir.
+		flags = codexReviewFlags(flags)
+		args = append(args, "--sandbox", "read-only", "--ephemeral", "--skip-git-repo-check")
+	}
 	args = append(args, flags...)
-	args = append(args, prompt)
+	if opts.Schema != nil {
+		path, cleanup, err := privateFile("codex-schema", opts.Schema)
+		if err != nil {
+			return nil, fmt.Errorf("codex invoke: %w", err)
+		}
+		defer cleanup()
+		args = append(args, "--output-schema", path)
+	}
+	if opts.ReadOnly {
+		// "-" reads the prompt from stdin, keeping it (and the diff) out of ps.
+		args = append(args, "-")
+		runOpts = append(runOpts, core.WithStdin([]byte(prompt)), core.WithReapGroup())
+	} else {
+		args = append(args, prompt)
+	}
 
-	slog.Debug("codex invoke", "binary", pc.Binary, "model", model, "prompt_len", len(prompt))
-	res, err := p.runner.Run(ctx, pc.Binary, args)
+	slog.Debug("codex invoke", "binary", pc.Binary, "model", model, "prompt_len", len(prompt), "read_only", opts.ReadOnly)
+	res, err := p.runner.Run(ctx, pc.Binary, args, runOpts...)
 	if err != nil {
 		return nil, fmt.Errorf("codex invoke: %w", err)
 	}
@@ -186,6 +208,18 @@ func parseCodexJSONL(data []byte) (agentMsg string, usage *codexUsage, err error
 		return "", usage, fmt.Errorf("%s", fatalErr)
 	}
 	return agentMsg, usage, nil
+}
+
+// codexReviewFlags keeps only `-c model_reasoning_effort=…` from config flags.
+func codexReviewFlags(flags []string) []string {
+	var out []string
+	for i := 0; i < len(flags); i++ {
+		if flags[i] == "-c" && i+1 < len(flags) && strings.HasPrefix(flags[i+1], "model_reasoning_effort=") {
+			out = append(out, "-c", flags[i+1])
+			i++
+		}
+	}
+	return out
 }
 
 func stripCodexModelFlags(flags []string) []string {
