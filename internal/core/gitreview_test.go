@@ -33,6 +33,7 @@ func writeT(t *testing.T, dir, name, content string) {
 // newRepoT makes a repo with one commit on main.
 func newRepoT(t *testing.T) string {
 	t.Helper()
+	isolateGitEnv(t)
 	dir := t.TempDir()
 	gitT(t, dir, "init", "-q", "-b", "main")
 	writeT(t, dir, ".gitignore", "ignored.txt\n")
@@ -132,7 +133,22 @@ func TestResolveDiffSpec(t *testing.T) {
 	}
 }
 
+// isolateGitEnv unsets every GIT_* variable for the test. Run from a git hook
+// (lefthook's pre-push), git exports GIT_DIR and friends, and a fixture's
+// `git init` and `commit` would act on the outer repository instead.
+func isolateGitEnv(t *testing.T) {
+	t.Helper()
+	for _, kv := range os.Environ() {
+		name, _, _ := strings.Cut(kv, "=")
+		if strings.HasPrefix(name, "GIT_") {
+			t.Setenv(name, "") // restored after the test
+			_ = os.Unsetenv(name)
+		}
+	}
+}
+
 func TestOpenRepoOutsideARepoFails(t *testing.T) {
+	isolateGitEnv(t)
 	if _, err := OpenRepo(context.Background(), t.TempDir()); err == nil {
 		t.Fatal("OpenRepo outside a git repo should fail")
 	}

@@ -8,6 +8,11 @@ set -euo pipefail
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 BINARY="${DOOTSABHA_TEST_BINARY:-$ROOT/bin/dootsabha}"
+# Run from a git hook, git exports GIT_DIR and friends; the fixtures below must
+# be their own repositories.
+while IFS='=' read -r name _; do
+  case $name in GIT_*) unset "$name" ;; esac
+done < <(env)
 MOCK_DIR="$ROOT/testdata/mock-providers"
 export DOOTSABHA_PROVIDERS_CLAUDE_BINARY="$MOCK_DIR/mock-claude"
 export DOOTSABHA_PROVIDERS_CODEX_BINARY="$MOCK_DIR/mock-codex"
