@@ -1,6 +1,6 @@
 # Task 714: `review --diff` and `--prior` — read-only diff review that converges
 
-## Status: IN PROGRESS
+## Status: DONE
 
 ## Depends On
 705 (per-call budgets), 712 (progress file). Issues #44 and #45.
@@ -51,4 +51,20 @@ test (claude, codex, grok, agy each given only the skill and a planted bug).
 
 ## Visual Test Results
 
-Pending: filled in with the L4 shux evidence before this task is marked DONE.
+L4, all in shux with the real CLIs (codex 0.172, grok 1.0.92, claude 2.1.332, agy 1.5.18);
+frames attached to the PR's evidence comment. Capture scripts:
+`.shux/scripts/review-diff-evidence.sh` (BEFORE/AFTER frames into `.shux/out/714/`) and
+`.shux/scripts/review-diff-agents.sh` (the four-agent skill test, 2×2 in one shux window).
+
+| Run | Result |
+|---|---|
+| BEFORE: v0.12.0 `review --diff main` | `unknown flag: --diff`, exit 2 |
+| AFTER, round 1 (codex) on a planted-bug fixture | exit 0, FIX: 2 P0, 2 P1, 1 P2 |
+| AFTER, round 2 `--prior` after the fix | f1–f3 closed; the unfixed P1 and P2 still open; 1 new P1 on the fix's own line; a side remark kept in notes; exit 0 |
+| Self-review, 4 rounds (codex + grok) on this branch | 29, 12, 7 and 7 new findings; each round's real ones fixed; round 4 checked only fixes, tree unchanged, exit 0 |
+| Four agents, each given only the skill and a planted bug | claude SHIP in 4 rounds (11 → 1 → 1 → 0), codex 3 (8 → 4 → 0), grok 3 (10 → 1 → 0), agy 3 (12 → 1 → 0); working tree unchanged in every round |
+| Landing page band, desktop 1440 and phone 390 (agent-browser) | renders and animates; phone layout checked |
+
+Gates (once, after review froze): `make check` green (L3 43/43, installer),
+`make test-agent` green on re-run (review suite 70/70; the first run hit a
+pre-existing pgid-reuse flake in `scripts/signal-case.py`), `make test-plugins` 9/9.

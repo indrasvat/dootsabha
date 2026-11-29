@@ -218,7 +218,18 @@ All 4 items addressed in PRD v1.6.
 | 711 | Stop agents when dootsabha is signalled; per-call default 15m (#33) | DONE | — |
 | 712 | `--progress-file`: NDJSON stage events while a run is in flight (#34) | DONE | — |
 | 713 | Skill review: lead to the right call fast; no model names; examples cut | DONE | — |
-| 714 | `review --diff` + `--prior`: read-only diff review that converges (#44, #45) | IN PROGRESS | — |
+| 714 | `review --diff` + `--prior`: read-only diff review that converges (#44, #45) | DONE | — |
+
+### What Works End-to-End (714)
+
+- `review --diff <rev|A..B|A...B>`: read-only reviewers in parallel, findings as
+  data (one fixed schema), the verdict computed by dootsabha. `--prior` rounds
+  re-check only the fix since the last complete round; `--dismiss id=reason`;
+  `--max-rounds` exits 2 before any agent runs. JSON v2 `{meta, data, errors}`.
+  Reference: `skill/references/review-diff.md`.
+- The working tree and this checkout's HEAD, index, config, hooks and info are
+  compared before and after; a change exits 5 and never SHIPs.
+- grok run from a temp dir warns on stderr (#45).
 
 ### What Works End-to-End (712)
 
