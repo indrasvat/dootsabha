@@ -499,7 +499,15 @@ fi
 # sandbox can write there); --json keeps stdout one document; no warning elsewhere.
 ABS_BINARY="$PWD/$BINARY" ABS_GROK="$PWD/$MOCK_DIR/mock-grok"
 TMP_CWD=$(mktemp -d)
-OUT_CWD=$(mktemp -d "$PWD/.tempdir-check.XXXX")
+# The negative case needs a directory known to be outside every temp root. The
+# checkout itself may be under /tmp (a CI clone), so use $HOME, and skip the
+# case when even that is under a temp root.
+mkdir -p "$HOME/.cache"
+OUT_CWD=$(mktemp -d "$HOME/.cache/dootsabha-tempdir-check.XXXX")
+case "$(cd "$OUT_CWD" && pwd -P)" in
+  /tmp/*|/private/tmp/*|/var/tmp/*|/private/var/*|"$(cd "${TMPDIR:-/tmp}" && pwd -P)"/*) SKIP_NEG=1 ;;
+  *) SKIP_NEG="" ;;
+esac
 GROK_ERR=$(cd "$TMP_CWD" && DOOTSABHA_PROVIDERS_GROK_BINARY="$ABS_GROK" "$ABS_BINARY" consult --agent grok --config /dev/null "hi" 2>&1 >/dev/null || true)
 if grep -q "sandbox can write under temp directories" <<<"$GROK_ERR"; then
   pass "grok in a temp dir: warning on stderr"
@@ -513,7 +521,9 @@ else
   fail "grok in a temp dir --json: stdout is not one document: $GROK_JSON"
 fi
 GROK_ERR=$(cd "$OUT_CWD" && DOOTSABHA_PROVIDERS_GROK_BINARY="$ABS_GROK" "$ABS_BINARY" consult --agent grok --config /dev/null "hi" 2>&1 >/dev/null || true)
-if grep -q "sandbox can write" <<<"$GROK_ERR"; then
+if [[ -n "$SKIP_NEG" ]]; then
+  pass "grok outside temp dirs: skipped, \$HOME is under a temp root here"
+elif grep -q "sandbox can write" <<<"$GROK_ERR"; then
   fail "grok outside temp dirs: warned anyway"
 else
   pass "grok outside temp dirs: no warning"

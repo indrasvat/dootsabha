@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -224,8 +225,10 @@ var agyReviewPinned = []string{"mode", "input-format", "json-schema", "dangerous
 // {"event":"user","message":{"content":…}}.
 //
 // --mode plan is only a prompt prefix in agy, not enforcement, and nothing
-// else in agy stops a write. The caller's working-tree check is the guard;
-// the diff rides in the prompt, so agy needs no tools at all.
+// else in agy stops a write. So agy runs in an empty scratch directory: the
+// diff rides in the prompt, agy needs nothing from the repository, and a write
+// lands in the scratch directory rather than in the checkout. The caller's
+// working-tree check stays as the backstop.
 func (p *AgyProvider) invokeReview(ctx context.Context, pc core.ProviderConfig, model, prompt string, opts InvokeOptions) (*ProviderResult, error) {
 	event, err := json.Marshal(map[string]any{"event": "user", "message": map[string]string{"content": prompt}})
 	if err != nil {
@@ -252,7 +255,12 @@ func (p *AgyProvider) invokeReview(ctx context.Context, pc core.ProviderConfig, 
 	args = append(args, stripAgyPinnedFlags(pc.Flags, conditional...)...)
 
 	slog.Debug("agy review invoke", "binary", pc.Binary, "model", model, "prompt_len", len(prompt))
-	res, err := p.runner.Run(ctx, pc.Binary, args, core.WithStdin(append(event, '\n')))
+	scratch, err := os.MkdirTemp("", "dootsabha-agy-review-")
+	if err != nil {
+		return nil, fmt.Errorf("agy invoke: %w", err)
+	}
+	defer os.RemoveAll(scratch) //nolint:errcheck
+	res, err := p.runner.Run(ctx, pc.Binary, args, core.WithStdin(append(event, '\n')), core.WithDir(scratch))
 	if err != nil {
 		return nil, fmt.Errorf("agy invoke: %w", err)
 	}

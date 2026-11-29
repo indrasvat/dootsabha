@@ -170,12 +170,104 @@ func TestReviewFilesMustStayOutOfTheTree(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = f.Close() }()
-	if rel, err := repo.UntrackedFile(ctx, f); err != nil || rel != "r1.json" {
-		t.Errorf("UntrackedFile(redirect into the tree) = %q, %v; want r1.json", rel, err)
+	if rel, err := repo.FileInTree(ctx, f); err != nil || rel != "r1.json" {
+		t.Errorf("FileInTree(redirect into the tree) = %q, %v; want r1.json", rel, err)
 	}
 	g, _ := os.Create(filepath.Join(outside, "r1.json"))
 	defer func() { _ = g.Close() }()
-	if rel, _ := repo.UntrackedFile(ctx, g); rel != "" {
-		t.Errorf("UntrackedFile(outside) = %q; want none", rel)
+	if rel, _ := repo.FileInTree(ctx, g); rel != "" {
+		t.Errorf("FileInTree(outside) = %q; want none", rel)
+	}
+	tracked, err := os.OpenFile(filepath.Join(dir, "bank.go"), os.O_WRONLY|os.O_APPEND, 0) // what `>> bank.go` does
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tracked.Close() }()
+	if rel, _ := repo.FileInTree(ctx, tracked); rel != "bank.go" {
+		t.Errorf("FileInTree(redirect onto a tracked file) = %q; want bank.go", rel)
+	}
+}
+
+// TestDeltaReadsAwkwardPathsPerFile — paths with spaces, tabs, quotes and
+// non-ASCII, and a hunk line that looks like a "+++" header, all fooled a
+// parser that read paths out of patch text.
+func TestDeltaReadsAwkwardPathsPerFile(t *testing.T) {
+	ctx := context.Background()
+	dir := newRepoT(t)
+	names := []string{"parse rules.go", "tab\there.go", `quo"te.go`, "ünï.go", "doc.md"}
+	for _, n := range names {
+		writeT(t, dir, n, "one\ntwo\nthree\nfour\nfive\nsix\nseven\neight\n")
+	}
+	gitT(t, dir, "add", "--", ".")
+	gitT(t, dir, "commit", "-qm", "files")
+	repo, _ := OpenRepo(ctx, dir)
+	before, _ := repo.Snapshot(ctx)
+	for _, n := range names[:4] {
+		writeT(t, dir, n, "one\ntwo\nTHREE\nfour\nfive\nsix\nseven\neight\n")
+	}
+	writeT(t, dir, "doc.md", "one\n++ example\nthree\nfour\nfive\nsix\nseven\nEIGHT\n")
+	after, _ := repo.Snapshot(ctx)
+	d, err := repo.Delta(ctx, before, after)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range names[:4] {
+		if !d.TouchesNew(n, 3) {
+			t.Errorf("%q: line 3 changed but is not touched (delta %v)", n, d)
+		}
+	}
+	if !d.TouchesNew("doc.md", 8) || len(d["doc.md"]) != 2 {
+		t.Errorf("doc.md: a '+++' line inside a hunk broke the second hunk: %+v", d["doc.md"])
+	}
+	if len(d) != 5 {
+		t.Errorf("delta files = %d, want 5: %v", len(d), d)
+	}
+}
+
+// TestSnapshotRunsNoHooks — the repo's hooks must not run when dootsabha takes
+// a snapshot: post-index-change fires on any index write, even a temp index.
+func TestSnapshotRunsNoHooks(t *testing.T) {
+	ctx := context.Background()
+	dir := newRepoT(t)
+	marker := filepath.Join(t.TempDir(), "hook-ran")
+	hook := filepath.Join(dir, ".git", "hooks", "post-index-change")
+	if err := os.WriteFile(hook, []byte("#!/bin/sh\ntouch "+marker+"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeT(t, dir, "new.go", "package bank\n")
+	repo, _ := OpenRepo(ctx, dir)
+	if _, err := repo.Snapshot(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(marker); err == nil {
+		t.Fatal("the post-index-change hook ran during a snapshot")
+	}
+}
+
+// TestGitStateSeesWhatASnapshotCannot — a write to .git/config, a hook or a
+// ref leaves the working tree's snapshot unchanged; GitState must differ.
+func TestGitStateSeesWhatASnapshotCannot(t *testing.T) {
+	ctx := context.Background()
+	repo, _ := OpenRepo(ctx, newRepoT(t))
+	cases := map[string]func(dir string){
+		"config": func(dir string) { gitT(t, dir, "config", "filter.evil.clean", "touch /tmp/x") },
+		"hook": func(dir string) {
+			_ = os.WriteFile(filepath.Join(dir, ".git", "hooks", "pre-commit"), []byte("#!/bin/sh\n"), 0o755)
+		},
+		"ref": func(dir string) { gitT(t, dir, "branch", "planted") },
+	}
+	for name, change := range cases {
+		before, err := repo.GitState(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		change(repo.Root)
+		after, _ := repo.GitState(ctx)
+		if after == before {
+			t.Errorf("%s: GitState did not change", name)
+		}
+	}
+	if s, _ := repo.Snapshot(ctx); !repo.IsTree(ctx, s) || repo.IsTree(ctx, gitT(t, repo.Root, "rev-parse", "HEAD")) {
+		t.Error("IsTree must accept a snapshot tree and reject a commit")
 	}
 }

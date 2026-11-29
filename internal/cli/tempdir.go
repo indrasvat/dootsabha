@@ -15,7 +15,10 @@ import (
 // writes to /tmp, /var/tmp and the macOS temp dirs by design, so there it can
 // change a repository it was only asked to read. Warn level: stderr in text
 // mode, silent under --json so stdout stays one document.
-func warnGrokInTempDir(agents []string) {
+//
+// diffMode words it for `review --diff`, whose working-tree check reports a
+// write after the fact but cannot undo it.
+func warnGrokInTempDir(agents []string, diffMode ...bool) {
 	if !slices.Contains(agents, "grok") {
 		return
 	}
@@ -23,11 +26,16 @@ func warnGrokInTempDir(agents []string) {
 	if err != nil {
 		return
 	}
-	if dir := underTempDir(cwd); dir != "" {
-		slog.Warn("grok's read-only sandbox can write under temp directories, so it can change this checkout; "+
-			"run from a directory outside them, or use `review --diff`, which checks the working tree",
-			"cwd", cwd, "temp_dir", dir)
+	dir := underTempDir(cwd)
+	if dir == "" {
+		return
 	}
+	advice := "run from a directory outside them, or use `review --diff`, which checks the working tree"
+	if len(diffMode) > 0 && diffMode[0] {
+		advice = "the working-tree check will report a write but cannot undo it; run from a directory outside them"
+	}
+	slog.Warn("grok's read-only sandbox can write under temp directories, so it can change this checkout; "+advice,
+		"cwd", cwd, "temp_dir", dir)
 }
 
 // underTempDir returns the temp directory that path is inside, or "".

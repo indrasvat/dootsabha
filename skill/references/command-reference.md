@@ -6,7 +6,7 @@ Complete flag and output schema reference for all दूतसभा commands.
 - [Global flags](#global-flags)
 - [`council`](#council-sabha--सभा) — dispatch → peer review → synthesis
 - [`consult`](#consult-paraamarsh--परामर्श) — query one agent
-- [`review`](#review-sameeksha--समीक्षा) — author + reviewer
+- [`review`](#review-sameeksha--समीक्षा) — `--diff`: read-only code review ([review-diff.md](review-diff.md)); prompt: author + reviewer
 - [`refine`](#refine-sanshodhan--संशोधन) — sequential review + incorporation
 - [`status`](#status-sthiti--स्थिति) — agent health
 - [`config show`](#config-show-vinyaas--विन्यास) · [`config migrate`](#config-migrate)
@@ -21,7 +21,11 @@ Each command section lists: flags, pipeline, JSON output schema, exit codes.
 | `claude` | `claude` | ✅ | ✅ | ✅ | yes | ✅ (standalone only) |
 | `codex` | `codex` | ✅ | — | — | yes | ✅ |
 | `agy` | `agy` | ✅ | — | ✅ | yes | ✅ |
-| `grok` | `grok` | ✅ | ✅ | ✅ | no (read-only) | ❌ **opt-in only** |
+| `grok` | `grok` | ✅ | ✅ | ✅ | read-only, except under temp dirs | ❌ **opt-in only** |
+
+"Writes files?" is for `consult`, `council`, `refine` and `review <prompt>`. Under
+`review --diff` codex, claude and grok run read-only, and every reviewer is covered
+by a working-tree check (see [review-diff.md](review-diff.md#reviewers)).
 
 `dootsabha config show --json` shows the models in effect, and `status --json`
 shows each agent's.
@@ -198,7 +202,16 @@ Single agent, so there is no partial state: a provider failure is `3`.
 
 ## review (sameeksha / समीक्षा)
 
-Author produces content, reviewer reviews it.
+Two modes. **To review code, use `review --diff`**: independent read-only
+reviewers, findings as data, a computed verdict, and `--prior` rounds that
+re-check only the fix. Its flags, JSON and exit codes are in
+[review-diff.md](review-diff.md).
+
+```bash
+dootsabha review --diff <rev|A..B|A...B> [--prior r1.json] [flags]
+```
+
+The prompt mode below has an author produce content and a reviewer critique it.
 
 ```bash
 dootsabha review [flags] "<prompt>"

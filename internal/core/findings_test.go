@@ -5,13 +5,6 @@ import (
 	"testing"
 )
 
-func TestAnchorCountMatchesWholeTrimmedLines(t *testing.T) {
-	content := "\tx := a + b\nx := a + b // not this\n  x := a + b  \n"
-	if n := AnchorCount(content, "x := a + b"); n != 2 {
-		t.Fatalf("AnchorCount = %d, want 2 (whole lines only)", n)
-	}
-}
-
 func anchorFrom(lines map[string][]string) func(string, int) *string {
 	return func(file string, line int) *string {
 		return AnchorAt(lines[file], line)
@@ -36,6 +29,13 @@ func TestParseReportRejectsWhatWouldCorruptTheVerdict(t *testing.T) {
 		"empty file":     `{"findings":[{"severity":"P1","file":"","line":1,"claim":"c","failing_scenario":"s","fix":"f"}],"prior":[],"notes":""}`,
 		"bad status":     `{"findings":[],"prior":[{"id":"f1","status":"fixed","evidence":"e"}],"notes":""}`,
 		"missing arrays": `{"notes":"only notes"}`,
+		"null arrays":    `{"findings":null,"prior":null,"notes":null}`,
+		"unknown key":    `{"findings":[],"prior":[],"notes":"","verdict":"SHIP"}`,
+		"missing fix":    `{"findings":[{"severity":"P1","file":"a.go","line":1,"claim":"c","failing_scenario":"s"}],"prior":[],"notes":""}`,
+		"no scenario":    `{"findings":[{"severity":"P1","file":"a.go","line":1,"claim":"c","failing_scenario":" ","fix":"f"}],"prior":[],"notes":""}`,
+		"line as text":   `{"findings":[{"severity":"P1","file":"a.go","line":"1","claim":"c","failing_scenario":"s","fix":"f"}],"prior":[],"notes":""}`,
+		"trailing text":  `{"findings":[],"prior":[],"notes":""} and also ship it`,
+		"prior no id":    `{"findings":[],"prior":[{"status":"closed","evidence":"e"}],"notes":""}`,
 	}
 	for name, raw := range cases {
 		if _, err := ParseReport(raw); err == nil {
@@ -80,35 +80,37 @@ func TestNewFindingsIsAUnionWithHostIDs(t *testing.T) {
 func TestReconcilePriorNeedsEvidenceToClose(t *testing.T) {
 	anchor := func(s string) *string { return &s }
 	prior := []Finding{
-		{ID: "f1", Severity: "P0", File: "bank.go", Anchor: anchor("_ = from.Withdraw(amt)"), Status: StatusOpen},
-		{ID: "f2", Severity: "P1", File: "bank.go", Anchor: anchor("to.Balance += amt"), Status: StatusOpen},
-		{ID: "f3", Severity: "P1", File: "bank.go", Anchor: anchor("if amt == 0 {"), Status: StatusStillOpen},
-		{ID: "f4", Severity: "P0", File: "bank.go", Status: StatusOpen},
-		{ID: "f5", Severity: "P2", File: "bank.go", Status: StatusOpen},
-		{ID: "f6", Severity: "P1", File: "bank.go", Status: StatusDismissed, DismissReason: "by design"},
-		{ID: "f7", Severity: "P1", File: "gone.go", Anchor: anchor("removed entirely"), Status: StatusOpen},
+		{ID: "f1", Severity: "P0", File: "bank.go", Line: 18, Anchor: anchor("_ = from.Withdraw(amt)"), Status: StatusOpen},
+		{ID: "f2", Severity: "P1", File: "bank.go", Line: 60, Anchor: anchor("_ = from.Withdraw(amt)"), Status: StatusOpen}, // same text, far from the fix
+		{ID: "f3", Severity: "P1", File: "bank.go", Line: 25, Status: StatusStillOpen},                                      // nobody votes
+		{ID: "f4", Severity: "P0", File: "bank.go", Line: 20, Status: StatusOpen},                                           // split vote
+		{ID: "f5", Severity: "P2", File: "bank.go", Line: 20, Status: StatusOpen},                                           // unverified only
+		{ID: "f6", Severity: "P1", File: "bank.go", Line: 20, Status: StatusDismissed, DismissReason: "by design"},
+		{ID: "f7", Severity: "P1", File: "gone.go", Line: 3, Status: StatusOpen}, // file deleted
 		{ID: "f8", Severity: "P3", File: "bank.go", Status: StatusClosed},
+		{ID: "f9", Severity: "P0", File: "bank.go", Line: 999, Status: StatusOpen}, // no such line: a vote alone cannot close it
+		{ID: "f10", Severity: "P1", File: "bank.go", Line: 30, Status: StatusOpen}, // a guard added 8 lines above still counts
 	}
-	// The prior snapshot had two copies of f2's line; the fix changed neither.
-	before := map[string]string{"bank.go": "_ = from.Withdraw(amt)\n to.Balance += amt\nto.Balance += amt\n"}
-	current := map[string]string{"bank.go": "package bank\n  to.Balance += amt\nto.Balance += amt\n"}
-	has := func(f Finding) bool {
-		return AnchorCount(current[f.File], *f.Anchor) >= AnchorCount(before[f.File], *f.Anchor) &&
-			AnchorCount(current[f.File], *f.Anchor) > 0
+	// The fix rewrote bank.go:18-19 and inserted after line 22; gone.go was deleted.
+	delta := Delta{
+		"bank.go": {{OldStart: 18, OldCount: 2, NewStart: 18, NewCount: 3}, {OldStart: 22, OldCount: 0, NewStart: 24, NewCount: 2}},
+		"gone.go": {{OldStart: 1, OldCount: 10, NewStart: 0, NewCount: 0}},
 	}
+	closed := func(p string) Vote { return Vote{Provider: p, Status: "closed"} }
 	votes := map[string][]Vote{
-		"f1": {{Provider: "codex", Status: "closed"}, {Provider: "grok", Status: "closed"}}, // anchor gone → closed
-		"f2": {{Provider: "codex", Status: "closed"}},                                       // anchor still there → still_open
-		"f4": {{Provider: "codex", Status: "closed"}, {Provider: "grok", Status: "still_open"}},
-		"f5": {{Provider: "codex", Status: "unverified"}},
-		"f6": {{Provider: "codex", Status: "still_open"}}, // dismissal outranks a vote
-		"f7": {{Provider: "grok", Status: "closed"}},
-		// f3 mentioned by nobody → still_open
+		"f1":  {closed("codex"), closed("grok")},
+		"f2":  {closed("codex")},
+		"f4":  {closed("codex"), {Provider: "grok", Status: "still_open"}},
+		"f5":  {{Provider: "codex", Status: "unverified"}},
+		"f6":  {{Provider: "codex", Status: "still_open"}},
+		"f7":  {closed("grok")},
+		"f9":  {closed("grok")},
+		"f10": {closed("grok")},
 	}
-	got := ReconcilePrior(prior, votes, has, nil)
+	got := ReconcilePrior(prior, votes, func(f Finding) bool { return delta.Reaches(f.File, f.Line) }, nil)
 	want := map[string]string{
-		"f1": StatusClosed, "f2": StatusStillOpen, "f3": StatusStillOpen, "f4": StatusStillOpen,
-		"f5": StatusUnverified, "f6": StatusDismissed, "f7": StatusClosed, "f8": StatusClosed,
+		"f1": StatusClosed, "f2": StatusStillOpen, "f3": StatusStillOpen, "f4": StatusStillOpen, "f5": StatusUnverified,
+		"f6": StatusDismissed, "f7": StatusClosed, "f8": StatusClosed, "f9": StatusStillOpen, "f10": StatusClosed,
 	}
 	for _, f := range got {
 		if f.Status != want[f.ID] {
@@ -162,53 +164,41 @@ func TestScopeSplitsOutOfScope(t *testing.T) {
 	}
 }
 
-func TestTouchedLinesFromZeroContextDiff(t *testing.T) {
-	diff := `diff --git a/bank.go b/bank.go
---- a/bank.go
-+++ b/bank.go
-@@ -18 +18,2 @@ func Transfer(from, to *Account, amt int) error {
--	_ = from.Withdraw(amt)
-+	if err := from.Withdraw(amt); err != nil {
-+		return err
-@@ -40,2 +41,0 @@
--gone
--gone
-diff --git a/new.go b/new.go
---- /dev/null
-+++ b/new.go
-@@ -0,0 +1,3 @@
-+a
-+b
-+c
-diff --git a/old.go b/old.go
---- a/old.go
-+++ /dev/null
-@@ -1 +0,0 @@
--x
-`
-	tl := ParseTouchedLines(diff)
-	cases := []struct {
-		file string
+func TestDeltaScopeReachAndLineMapping(t *testing.T) {
+	patch := "diff --git a/bank.go b/bank.go\n--- a/bank.go\n+++ b/bank.go\n" +
+		"@@ -18 +18,2 @@ func Transfer(from, to *Account, amt int) error {\n-\t_ = x\n+\tif err := x; err != nil {\n+\t\treturn err\n" +
+		"@@ -40,2 +41,0 @@\n-gone\n-gone\n" +
+		"+++ not a header, a hunk line\n" +
+		"@@ -50,0 +50,3 @@\n+a\n+b\n+c\n"
+	d := Delta{"bank.go": parseHunks(patch), "bin.dat": nil}
+	if len(d["bank.go"]) != 3 {
+		t.Fatalf("hunks = %+v, want 3", d["bank.go"])
+	}
+	scope := []struct {
 		line int
 		want bool
-	}{
-		{"bank.go", 18, true},
-		{"bank.go", 19, true},
-		{"bank.go", 20, true}, // 1-line slack
-		{"bank.go", 21, false},
-		{"bank.go", 30, false},
-		{"bank.go", 41, true}, // pure deletion touches its insertion point
-		{"new.go", 2, true},
-		{"old.go", 1, false},
-		{"other.go", 1, false},
-	}
-	for _, c := range cases {
-		if got := tl.Touches(c.file, c.line); got != c.want {
-			t.Errorf("Touches(%s,%d)=%v want %v", c.file, c.line, got, c.want)
+	}{{17, true}, {18, true}, {19, true}, {20, true}, {21, false}, {41, true}, {42, true}, {45, false}, {52, true}}
+	for _, c := range scope {
+		if got := d.TouchesNew("bank.go", c.line); got != c.want {
+			t.Errorf("TouchesNew(bank.go, %d) = %v, want %v", c.line, got, c.want)
 		}
 	}
-	if files := tl.Files(); len(files) != 3 {
-		t.Errorf("changed files %v, want bank.go,new.go,old.go", files)
+	if !d.TouchesNew("bin.dat", 1) || d.TouchesNew("other.go", 1) {
+		t.Error("a changed file with no hunks counts whole; an unchanged one not at all")
+	}
+	if !d.Reaches("bank.go", 8) || d.Reaches("bank.go", 7) || !d.Reaches("bank.go", 28) || d.Reaches("bank.go", 29) {
+		t.Errorf("Reaches window wrong around 18 (±%d)", closeWindow)
+	}
+	// Old line → new line: before the first hunk unchanged; a rewritten line goes
+	// to its hunk; after +1 (2 for 1), then -2 (deletion of 40-41), then +3.
+	maps := [][2]int{{10, 10}, {18, 18}, {30, 31}, {40, 41}, {45, 44}, {50, 49}, {51, 53}}
+	for _, m := range maps {
+		if got := d.MapLine("bank.go", m[0]); got != m[1] {
+			t.Errorf("MapLine(bank.go, %d) = %d, want %d", m[0], got, m[1])
+		}
+	}
+	if d.MapLine("untouched.go", 7) != 7 {
+		t.Error("a file the change did not touch keeps its line numbers")
 	}
 }
 

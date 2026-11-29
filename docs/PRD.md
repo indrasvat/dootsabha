@@ -540,6 +540,41 @@ tokens: 847 in · 234 out │ cost: $0.003 │ session: ds_x7k2m
 - [ ] FR-REV-04: `--author` and `--reviewer` override defaults
 - [ ] FR-REV-05: If author fails, reviewer is not invoked (fail-fast)
 
+#### 6.4.1 Diff mode: `review --diff <rev|A..B|A...B>` (issue #44)
+
+**Purpose:** review a code change read-only and converge across rounds. The
+reference for callers is `skill/references/review-diff.md`.
+
+**Flags:** `--diff`/`--antar`, `--prior`/`--purva`, `--reviewers`/`--sameekshak`
+[codex,grok], `--brief`/`--saar`, `--fail-on`/`--seema` [P1], `--dismiss`/`--tyaag`
+(repeatable `id=reason`), `--max-rounds`/`--avadhi` [5]. Round 2+ inherits
+reviewers, fail-on, max-rounds and the brief from `--prior` unless given.
+
+**Pipeline:**
+1. Validate everything that needs no agent: flags, `--prior` (schema, same
+   `--diff`, snapshot still present), dismissals, the round cap, review files
+   outside the working tree, the diff size (256 KiB cap).
+2. Snapshot the working tree as a tree object in a throwaway index.
+3. Round 1 diffs `--diff`'s base against the snapshot; round 2+ diffs the prior
+   snapshot against this one (the fix only).
+4. Run every reviewer in parallel, read-only, prompt off argv, one fixed schema;
+   one repair call for an answer that does not parse.
+5. Snapshot again; a difference is `tree_changed` and exit 5.
+6. Reconcile prior findings, take the union of new ones, split out-of-scope,
+   compute the verdict.
+
+**Acceptance criteria:**
+- [x] FR-REV-06: findings are a union with host-assigned ids and `raised_by`
+- [x] FR-REV-07: the verdict is computed (`FIX` > `INCOMPLETE` > `SHIP`) from `--fail-on`
+- [x] FR-REV-08: a reviewer that writes yields `tree_changed: true` and exit 5
+- [x] FR-REV-09: no reviewer's argv contains the diff or prompt
+- [x] FR-REV-10: a close needs the fix to reach within 10 lines of the finding; an unmentioned finding stays `still_open`
+- [x] FR-REV-14: a round a reviewer missed does not advance the baseline; a moved base, a refused prior or a range not checked out exits 2
+- [x] FR-REV-15: the tree check covers `.git` (HEAD, refs, config, hooks, info); dootsabha's git runs with hooks off; agy runs in an empty scratch directory
+- [x] FR-REV-11: round 2+ new findings off the fix's lines are `out_of_scope` and never block
+- [x] FR-REV-12: a round past `--max-rounds` exits 2 with `meta.stopped: "round_cap"` and calls no agent
+- [x] FR-REV-13: output is the JSON v2 envelope `{meta, data, errors}`; every exit writes one document
+
 ### 6.5 Status Command (`dootsabha status` / `sthiti`)
 
 > **Also read:** §5.3 (plugin types), §8.3 (degradation matrix)

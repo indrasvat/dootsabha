@@ -116,7 +116,15 @@ func (o *Outcome) InvokeReport(prov providers.Provider, name, prompt string, opt
 		return res, "", nil
 	}
 	raw = res.Content
+	first := res
 	res, scope, err = attempt("repair", repairPrompt(raw))
+	if res != nil {
+		// One reviewer, two calls: report what both cost.
+		res.Duration += first.Duration
+		res.CostUSD += first.CostUSD
+		res.TokensIn += first.TokensIn
+		res.TokensOut += first.TokensOut
+	}
 	if err != nil {
 		o.record(name, scope, err)
 		return nil, raw, err

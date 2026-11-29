@@ -64,8 +64,9 @@ review <prompt>: one agent produces output, another reviews it.
 
 समीक्षा (sameeksha) — कोड परिवर्तन की केवल-पठन समीक्षा, या एक एजेंट बनाए और दूसरा परखे।
 
-  dootsabha review --diff main --brief brief.md --json > r1.json
-  dootsabha review --diff main --prior r1.json --json > r2.json
+  R="$(git rev-parse --git-dir)/dootsabha"; mkdir -p "$R"   # outside the working tree
+  dootsabha review --diff main --brief "$R/brief.md" --json > "$R/r1.json"
+  dootsabha review --diff main --prior "$R/r1.json" --json > "$R/r2.json"
 
 Exit codes: 0 success (a FIX verdict is a successful review), 2 bad command or
 round cap reached, 3 no reviewer usable, 4 timeout, 5 a reviewer failed or the
@@ -78,18 +79,20 @@ working tree changed, 6 config error`,
 		},
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if err := startProgress(cmd); err != nil {
-				return err
-			}
-			if err := resolveDiffAliases(cmd, &dr); err != nil {
-				return err
-			}
 			if flagSet(cmd, "diff", "antar") {
+				// Diff mode opens the progress file itself, after checking it
+				// is not inside the working tree under review.
+				if err := resolveDiffAliases(cmd, &dr); err != nil {
+					return err
+				}
 				if flagSet(cmd, "author", "kartaa", "reviewer", "pareekshak") {
 					return &ExitError{Code: core.ExitUsage, Message: "--diff takes --reviewers, not --author/--reviewer"}
 				}
 				dr.model = model
 				return runDiffReview(cmd, dr)
+			}
+			if err := startProgress(cmd); err != nil {
+				return err
 			}
 			if flagSet(cmd, "prior", "purva", "brief", "saar", "fail-on", "seema", "dismiss", "tyaag", "max-rounds", "avadhi", "reviewers", "sameekshak") {
 				return &ExitError{Code: core.ExitUsage, Message: "--prior, --brief, --fail-on, --dismiss, --max-rounds and --reviewers need --diff"}

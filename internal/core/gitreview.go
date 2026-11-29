@@ -9,6 +9,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -28,9 +31,17 @@ func OpenRepo(ctx context.Context, dir string) (*Repo, error) {
 	return &Repo{Root: strings.TrimSpace(out)}, nil
 }
 
+// gitBase runs before every subcommand. Hooks are off: a snapshot's `git add`
+// would otherwise run the repo's post-index-change hook, so the review itself
+// could change the checkout, or run a hook a reviewer planted. Pathspecs are
+// literal, so a file named "*.go" or ":(exclude)x" means only itself.
+var gitBase = []string{"-c", "core.hooksPath=/dev/null", "-c", "core.quotePath=false", "--literal-pathspecs"}
+
 func (r *Repo) git(ctx context.Context, env []string, args ...string) (string, error) {
-	cmd := exec.CommandContext(ctx, "git", args...)
+	cmd := exec.CommandContext(ctx, "git", append(slices.Clone(gitBase), args...)...)
 	cmd.Dir = r.Root
+	// A later entry wins, so env overrides anything the caller exported
+	// (GIT_INDEX_FILE above all).
 	cmd.Env = append(os.Environ(), env...)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
@@ -163,9 +174,131 @@ func (r *Repo) commit(ctx context.Context, rev string) (string, error) {
 
 // Diff returns `git diff from to` with the given context lines. from and to are
 // any tree-ish: commits or snapshot trees.
+//
+// Renames are off: a renamed file is a deletion plus an addition, so a finding
+// on the old path counts as touched rather than following a guessed rename.
 func (r *Repo) Diff(ctx context.Context, from, to string, unified int) (string, error) {
-	return r.git(ctx, nil, "diff", "--no-color", "--no-ext-diff", "--no-textconv",
+	return r.git(ctx, nil, "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames",
 		fmt.Sprintf("-U%d", unified), from, to, "--")
+}
+
+// Delta returns what changed between two tree-ish, per file: the hunks, read
+// one file at a time so no path is ever parsed out of patch text (quoting,
+// tabs and a "+++" line inside a hunk all fooled that).
+func (r *Repo) Delta(ctx context.Context, from, to string) (Delta, error) {
+	out, err := r.git(ctx, nil, "diff", "--no-renames", "--name-only", "-z", from, to, "--")
+	if err != nil {
+		return nil, err
+	}
+	d := Delta{}
+	for file := range strings.SplitSeq(out, "\x00") {
+		if file == "" {
+			continue
+		}
+		patch, err := r.git(ctx, nil, "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames",
+			"-U0", from, to, "--", file)
+		if err != nil {
+			return nil, err
+		}
+		d[file] = parseHunks(patch)
+	}
+	return d, nil
+}
+
+var hunkHeader = regexp.MustCompile(`^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@`)
+
+// parseHunks reads the @@ headers of a single-file -U0 patch.
+func parseHunks(patch string) []Hunk {
+	var hs []Hunk
+	for line := range strings.SplitSeq(patch, "\n") {
+		m := hunkHeader.FindStringSubmatch(line)
+		if m == nil {
+			continue
+		}
+		n := func(s string) int {
+			if s == "" {
+				return 1
+			}
+			v, _ := strconv.Atoi(s)
+			return v
+		}
+		hs = append(hs, Hunk{OldStart: n(m[1]), OldCount: n(m[2]), NewStart: n(m[3]), NewCount: n(m[4])})
+	}
+	return hs
+}
+
+// IsTree reports whether sha names a tree object.
+func (r *Repo) IsTree(ctx context.Context, sha string) bool {
+	out, err := r.git(ctx, nil, "cat-file", "-t", "--end-of-options", sha)
+	return err == nil && strings.TrimSpace(out) == "tree"
+}
+
+// GitState digests what a working-tree snapshot cannot see but a reviewer
+// could still change to harm the repository: HEAD, every ref, and the config,
+// hooks and info files git reads. Compared before and after a review.
+func (r *Repo) GitState(ctx context.Context) (string, error) {
+	var b strings.Builder
+	head, _ := r.git(ctx, nil, "rev-parse", "--verify", "--quiet", "HEAD") // empty in a repo with no commits
+	b.WriteString("HEAD " + head)
+	refs, err := r.git(ctx, nil, "for-each-ref", "--format=%(refname) %(objectname)")
+	if err != nil {
+		return "", err
+	}
+	b.WriteString(refs)
+	for _, p := range []string{"config", "config.worktree", "info/attributes", "info/exclude", "hooks"} {
+		// Resolved without gitBase: its core.hooksPath=/dev/null would make
+		// --git-path hooks answer /dev/null, hiding the real hooks directory.
+		cmd := exec.CommandContext(ctx, "git", "rev-parse", "--git-path", p)
+		cmd.Dir = r.Root
+		out, err := cmd.Output()
+		if err != nil {
+			return "", fmt.Errorf("git rev-parse --git-path %s: %w", p, err)
+		}
+		path := strings.TrimSpace(string(out))
+		if !filepath.IsAbs(path) {
+			path = filepath.Join(r.Root, path)
+		}
+		if err := digestPath(&b, path); err != nil {
+			return "", err
+		}
+	}
+	return b.String(), nil
+}
+
+// digestPath writes path's content (a directory: each entry's name, mode and
+// content) into b. A missing path is recorded as missing.
+func digestPath(b *strings.Builder, path string) error {
+	fi, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		fmt.Fprintf(b, "\n%s missing", path)
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !fi.IsDir() {
+		data, err := os.ReadFile(path)
+		if err != nil && fi.Mode()&os.ModeSymlink == 0 {
+			return err
+		}
+		if fi.Mode()&os.ModeSymlink != 0 {
+			target, _ := os.Readlink(path)
+			data = []byte("symlink " + target)
+		}
+		fmt.Fprintf(b, "\n%s %v %d\n", path, fi.Mode(), len(data))
+		b.Write(data)
+		return nil
+	}
+	entries, err := os.ReadDir(path)
+	if err != nil {
+		return err
+	}
+	for _, e := range entries {
+		if err := digestPath(b, filepath.Join(path, e.Name())); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // TreeOf returns the tree of a commit.
@@ -221,15 +354,16 @@ func (r *Repo) InWorkingTree(ctx context.Context, path string) (bool, error) {
 	}
 }
 
-// UntrackedFile returns the untracked, non-ignored file in the working tree
-// that is the same file as f (by inode), or "". It finds a shell redirect such
-// as `--json > r1.json`: the shell creates r1.json before dootsabha starts.
-func (r *Repo) UntrackedFile(ctx context.Context, f *os.File) (string, error) {
+// FileInTree returns the tracked or untracked, non-ignored file in the working
+// tree that is the same file as f (by inode), or "". It finds a shell redirect
+// such as `--json > r1.json` (or `>> notes.txt`): the shell opens the file
+// before dootsabha starts, and the result would land in the tree under review.
+func (r *Repo) FileInTree(ctx context.Context, f *os.File) (string, error) {
 	fi, err := f.Stat()
 	if err != nil || !fi.Mode().IsRegular() {
 		return "", nil //nolint:nilerr // a pipe or terminal is not a file in the tree
 	}
-	out, err := r.git(ctx, nil, "ls-files", "--others", "--exclude-standard", "-z")
+	out, err := r.git(ctx, nil, "ls-files", "--cached", "--others", "--exclude-standard", "-z")
 	if err != nil {
 		return "", err
 	}

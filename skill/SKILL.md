@@ -1,147 +1,156 @@
 ---
 name: dootsabha
 description: >
-  Get a second opinion or a review from other AI coding agents — codex, grok,
-  agy (Antigravity) or claude — through the dootsabha CLI: one command, one JSON
-  document on stdout, an exit code to branch on. Use to review a diff, branch or
-  PR before merging; for an adversarial or convergence review; to validate a PRD,
-  design or plan; to compare approaches; to ask "codex/grok, check my work"; or to
-  see which agent CLIs are healthy. Triggers: dootsabha, दूतसभा, council, sabha,
-  second opinion, cross-review, peer review, ask codex, ask grok, review with
-  codex and grok, multi-agent review, refine with reviewers. Prefer it over
-  calling `codex exec`, `grok -p` or `agy -p` for opinions and reviews; it is not
-  for delegating implementation work. Councils take many minutes: always name
-  --agents and run them in the background with --progress-file.
+  Gets a code review or a second opinion from other AI coding agents (codex,
+  grok, agy, claude) through the dootsabha CLI: one command, one JSON document
+  on stdout, an exit code to branch on. Use `review --diff` to review a diff,
+  branch, PR or uncommitted change before merging, and `--prior` to check that
+  fixes closed the findings without starting a new full review. Use `consult` or
+  `council` to validate a PRD, design or plan, compare approaches, or ask
+  "codex/grok, check my work". Triggers: dootsabha, दूतसभा, code review, review
+  my diff, adversarial review, convergence review, second opinion, cross-review,
+  ask codex, ask grok, council, sabha. Prefer it over calling `codex exec`,
+  `grok -p` or `agy -p` directly. Not for delegating implementation work.
 allowed-tools: Bash(dootsabha:*), Bash(./bin/dootsabha:*)
 ---
 
-# दूतसभा — other agents' opinions, as JSON
+# दूतसभा — other agents' reviews and opinions, as JSON
 
 ## 1. Pick the command
 
-| You want | Run | The answer is at |
+| You want | Run | Read |
 |---|---|---|
-| One agent's view | `dootsabha consult --agent codex --json "…"` | `.data.Content` |
+| **A code change reviewed** (a diff, branch, PR, uncommitted work) | `dootsabha review --diff main --json > "$R/r1.json"` | `.data.verdict`, `.data.findings[]` |
+| **Your fixes re-checked** | `dootsabha review --diff main --prior "$R/r1.json" --json > "$R/r2.json"` | same |
+| One agent's view of a plan, design or question | `dootsabha consult --agent codex --json "…"` | `.data.Content` |
 | Several views, cross-reviewed, merged | `dootsabha council --agents codex,grok --chair codex --json "…"` | `.synthesis.content` |
-| Which agents work right now | `dootsabha status --json` | `.data[]`, each with `.Name` and `.Healthy` |
-| A reviewed draft: A writes, B critiques | `dootsabha review --author codex --reviewer grok --json "…"` | `.review.content` (draft: `.author.content`) |
-| A draft revised through each reviewer in turn | `dootsabha refine --author codex --reviewers grok,agy --json "…"` | `.final.content` |
+| Which agent CLIs start | `dootsabha status --json` | `.data[]` (`.Name`, `.Healthy`) |
 
-Always `--json`: stdout is exactly one JSON document, on failure too.
+Always `--json`: stdout is exactly one JSON document, on failure too. For code,
+use `review --diff`; `consult` and `council` are for text with no diff.
+`review <prompt>` and `refine` (an author drafts, reviewers critique) are in
+[references/command-reference.md](references/command-reference.md).
 
-**Name the agents.** Without `--agents`, a council runs the built-in default
-(`codex,agy` inside Claude Code), and `grok` joins only when named. When a run
-exits 5 because an agent failed on quota or auth (`.meta.providers` says
-`error`; `.dispatch[].error` says why), **drop it from the next run's
-`--agents`** — repeating it gives a one-voice council every time.
-
-Reading the wrong field prints `null` and exits 0. `consult`/`status` wrap the
-answer as `{meta, data}` with **PascalCase** fields (a failed consult has
-`.data.error`); the others are top-level, **snake_case**. When a council's
-synthesis failed (`.synthesis == null`), the agents' own answers are still there:
+## 2. Review a code change
 
 ```bash
-jq -r '.synthesis.content // (.dispatch[] | select(.error == null) | .content)' result.json
+R="$(git rev-parse --git-dir)/dootsabha"; mkdir -p "$R"   # results live OUTSIDE the working tree
+dootsabha review --diff main --brief "$R/brief.md" --json --progress-file "$R/r1.ndjson" > "$R/r1.json"
 ```
 
-A council's parts: `.dispatch[]` (`provider`, `content`, `error`) is each agent's
-own answer; `.reviews[]` (`reviewer`, `reviewed`, `content`) is the peer review.
+- **`--diff` works like `git diff`.** `main` reviews the working tree against
+  `main`, staged, unstaged and untracked files included. `main...HEAD` reviews
+  committed work only, and needs a clean checkout of `HEAD` (reviewers read files
+  from the checkout).
+- **Write a brief** (`--brief FILE`): what the change is meant to do and where a
+  bug would hurt. Without one, reviewers give generic findings.
+- **Defaults:** reviewers `codex,grok` (`--reviewers` to change), blocking at
+  `P1` (`--fail-on P0|P1|P2`), at most 5 rounds (`--max-rounds`).
+- **Reviewers cannot change your files unnoticed.** codex, claude and grok run
+  read-only, and agy in an empty scratch directory. dootsabha also compares the
+  working tree and `.git` (HEAD, refs, config, hooks) before and after: a change
+  sets `.meta.tree_changed: true`, exits 5, and the verdict is never `SHIP`.
+  Don't edit the tree while a review runs: your own edits trip the same check.
+- **Keep result, brief and progress files out of the working tree.** dootsabha
+  exits 2 if one is inside it (it would become part of the change); the git dir
+  above is ignored by git.
 
-**Need a flag or field not shown here** (`--model`, `--rounds`, `--parallel=false`,
-`--anonymous=false`, refine's `.versions[]`)? Open
-[references/command-reference.md](references/command-reference.md) and jump to
-that command's section from its table of contents — don't read it whole.
+**Act on the verdict** (`.data.verdict`), which dootsabha computes; no model sets it:
 
-## 2. Run it from Claude Code
+| Verdict | Means | Do |
+|---|---|---|
+| `FIX` | a finding at or above `--fail-on` is `open` or `still_open` | fix those, then run round 2 |
+| `INCOMPLETE` | a reviewer failed, or a blocking finding is `unverified` | read `.errors[]`; rerun, or decide yourself |
+| `SHIP` | every reviewer answered and nothing blocks | done |
 
-A council takes minutes and prints nothing until it ends. A foreground Bash call is killed at 2
-minutes by default, and at most 10 with `timeout: 600000`.
+Each finding: `id`, `severity`, `file`, `line`, `claim`, `failing_scenario`,
+`fix`, `raised_by`, `status`. List the blockers:
 
-- **Run `review`, `refine` and `council` in the background**
-  (`run_in_background: true`), stdout redirected to a file, with
-  `--progress-file`. `--timeout` bounds each call, and `review`, `refine` and
-  `council` make several, so their total can pass 10 minutes; then the Bash tool
-  kills the run (exit 143) and the answer is lost. Foreground only a `consult`
-  with `--timeout 9m` and the Bash call's `timeout: 600000` — `--timeout`
-  defaults to 15m, so a plain `consult` belongs in the background too.
-- **Watch the progress file, not `ps`.** One JSON line per call start and finish
-  (`stage`, `agent`, `status`, `duration_ms`); the last line of a finished run is
-  `run_finished`, whose `exit_code` is the process's exit code. The background
-  task's completion notice is the end signal; the file says what is in flight.
-  ```bash
-  dootsabha council --agents codex,grok --chair codex --timeout 25m --json \
-    --progress-file run.ndjson "$(cat prompt.md)" > result.json
-  ```
-  To see each call finish, run this with Monitor. It stops at `run_finished`,
-  or when the dootsabha pid from `run_started` is gone (`tail -F` never stops):
-  ```bash
-  n=0; while :; do [ -f run.ndjson ] || { sleep 2; continue; }; m=$(wc -l < run.ndjson); [ "$m" -gt "$n" ] && sed -n "$((n+1)),${m}p" run.ndjson | grep -E '"(call_finished|run_finished)"'; n=$m
-    grep -q '"run_finished"' run.ndjson && exit 0
-    p=$(jq -r 'select(.event=="run_started") | .pid' run.ndjson); [ -n "$p" ] && ! kill -0 "$p" 2>/dev/null && exit 1; sleep 5; done
-  ```
-  Never `ps | grep` for liveness: the agents' argv carries
-  your prompt, so a substring match finds the wrong process. Open
-  [references/progress-file.md](references/progress-file.md) only to parse other
-  event fields, or when the process is gone and the file has no `run_finished`.
-- **Budgets:** `--timeout` (default 15m) is per agent call; `--session-timeout`
-  (default 75m) is the whole run. With grok and a large prompt (30 KB has taken
-  it 15–22 minutes per call), use `--timeout 25m`.
-- **To cancel**, send SIGTERM to the dootsabha pid you started (`kill $pid`): it
-  stops its agents, exits 143, and the progress file records it. Never
-  `pkill -f "dootsabha …"` — that kills every other council running too.
+```bash
+jq -r '.data.findings[] | select(.status=="open" or .status=="still_open") | "\(.id) \(.severity) \(.file):\(.line) \(.claim)"' "$R/r1.json"
+```
 
-## 3. Write the prompt
+## 3. Re-check fixes: `--prior`
 
-- The prompt is **one argument**. For anything long: `"$(cat prompt.md)"`.
-- Agents run **in your current directory** and can read the repo. Point them at
-  files and commits ("review `git diff main...HEAD`; read `internal/cli/`")
-  instead of pasting everything.
-- **They can also write.** codex, claude and agy run with full permissions in
-  that directory; only grok is read-only. For a review, say "Do not modify any
-  file", or run from a throwaway `git worktree add --detach /tmp/x <sha>`.
-- Ask for findings in a shape you can act on: `file:line`, a concrete failing
-  scenario, the fix, and a final `SHIP` or `FIX`.
+Fix the findings (commit or not), then pass the last round's result:
 
-## 4. Branch on the exit code
+```bash
+dootsabha review --diff main --prior "$R/r1.json" --json > "$R/r2.json"
+```
+
+- Reviewers see **only the fix since that round** and the findings still open.
+  Each comes back `closed`, `still_open` or `unverified`. A `closed` counts only
+  if your fix changed lines within 10 lines of the finding (or deleted its file);
+  a finding nobody mentions stays `still_open`.
+- A new finding blocks only if it is on a line the fix touched. Anything else
+  goes to `.data.out_of_scope[]` and never blocks. So rounds converge.
+- **Reject a false positive, or record a fix made elsewhere** (another file):
+  `--dismiss f3="callers already validate amt"` (repeatable). It stays dismissed
+  in later rounds and never blocks.
+- Keep the same `--diff` every round. If its base moves (you rebased, `main`
+  advanced), dootsabha exits 2: start again at round 1. Reviewers, `--fail-on`
+  and the brief carry over unless you pass them again.
+- A round where a reviewer failed doesn't count as coverage: the next round
+  reviews everything since the last complete round, not only your fix.
+- **Past `--max-rounds`** dootsabha exits 2 with `.meta.stopped: "round_cap"`
+  and calls no agent. Stop reviewing; fix the remaining P0/P1 or record them.
+
+Field-by-field detail, the status rules and the JSON shape:
+[references/review-diff.md](references/review-diff.md).
+
+## 4. Run it from Claude Code
+
+Reviews and councils take minutes and print nothing until they end. A
+foreground Bash call is killed at 2 minutes by default (10 at most).
+
+- **Run `review` and `council` in the background** (`run_in_background: true`),
+  stdout redirected to a file, with `--progress-file`. The task's completion
+  notice is the end signal. The progress file has one JSON line per call; the
+  last line of a finished run is `run_finished`, with its `exit_code`.
+- **Never `ps | grep` for liveness**, and never `pkill -f dootsabha`: other runs
+  match too. To cancel, `kill` the pid in the progress file's `run_started`.
+- **Budgets:** `--timeout` (default 15m) bounds each agent call;
+  `--session-timeout` (default 75m) the whole run. With grok and a large diff,
+  use `--timeout 25m`.
+- Watching a progress file, or parsing its other events:
+  [references/progress-file.md](references/progress-file.md).
+
+## 5. Branch on the exit code
 
 | Code | Means | Do |
 |---|---|---|
-| 0 | complete | use it |
-| 5 | some agents failed, output usable | use it; the failures are in `.dispatch[].error` / `.meta.providers` |
-| 4 | an agent ran out of time | the message names the budget (`invocation` → `--timeout`, `session` → `--session-timeout`); a council's other answers are still in `.dispatch` |
-| 3 | every agent failed, nothing usable | read `.data.error` / `.dispatch[].error`; retry with another agent |
-| 2 | bad command (flag, agent name, chair) | fix the command |
+| 0 | complete (a `FIX` verdict is a complete review) | act on the verdict |
+| 5 | some agents failed, or the working tree changed; output usable | use it; see `.errors[]` (council: `.dispatch[].error`); check `git status` if `.meta.tree_changed` |
+| 4 | an agent ran out of time | the message names `--timeout` or `--session-timeout` |
+| 3 | no agent gave a usable answer | read the errors; retry with other agents |
+| 2 | bad command, or the round cap | fix the command, or stop reviewing |
 | 6 | config missing or invalid | fix the config |
 | 1 | internal bug | report it |
 
-Writing a script that branches on them (and on which wins when several apply):
-[references/exit-codes.md](references/exit-codes.md).
+A script that branches on several at once: [references/exit-codes.md](references/exit-codes.md).
 
-## 5. Agents
+## 6. consult and council
 
-- **Never assume model names.** `dootsabha config show --json` shows what is in
-  effect; a response's `Model` is the backend's id and can differ from it.
-  To change a model, flag or default: `dootsabha config show --commented` lists
-  every key with its meaning and value. A string, duration or true/false key can
-  be set for one run as `DOOTSABHA_<KEY>` (dots → underscores, e.g.
-  `DOOTSABHA_PROVIDERS_GROK_MODEL`). Not `council.rounds` (exits 6; use
-  `--rounds`) or a list like `providers.*.flags` (silently becomes one string):
-  set those in the YAML file.
-- **`status` proves the CLI starts, not that it has quota.** A healthy agent can
-  still fail mid-call on a rate limit — agy most often.
-- **grok:** if it fails with `sandbox could not be applied`, update dootsabha
-  rather than calling `grok -p` directly — that bypasses the read-only sandbox.
+- The prompt is **one argument**: `"$(cat prompt.md)"` for anything long.
+- **Name the agents** (`--agents codex,grok`). If one fails on quota or auth
+  (`.meta.providers` says `error`), drop it from the next run.
+- **These agents can write.** codex, claude and agy run with full permissions in
+  your directory. grok is sandboxed read-only, but its sandbox allows writes
+  under `/tmp`, `/var/tmp` and the macOS temp dirs (dootsabha warns). For code,
+  use `review --diff`; otherwise say "Do not modify any file".
+- `consult` and `status` answer as `{meta, data}` with **PascalCase** fields
+  (`.data.Content`; a failure has `.data.error`). `council` is top-level
+  snake_case. When a council's synthesis failed, use the agents' own answers:
+  `jq -r '.synthesis.content // (.dispatch[] | select(.error == null) | .content)'`.
+- **Never assume model names:** `dootsabha config show --json` shows what is in
+  effect; `config show --commented` lists every key. A flag or field not shown
+  here: [references/command-reference.md](references/command-reference.md).
 
-## 6. Review loops
-
-Re-review **only the fix commits** ("did each fix close its finding, what did
-it break?"), never the whole diff again, and stop at 5 rounds in total: a
-council asked to find bugs always finds more.
-
-## References — open only when the step above sends you there
+## References — open only when a step above sends you there
 
 | File | Open it when |
 |---|---|
-| [command-reference.md](references/command-reference.md) | you need a flag, field or config key not shown above |
-| [progress-file.md](references/progress-file.md) | you parse progress events beyond `call_finished`/`run_finished`, or a run died without `run_finished` |
+| [review-diff.md](references/review-diff.md) | you need a `review --diff` field, status rule or flag not shown above |
+| [command-reference.md](references/command-reference.md) | you need another command's flag, field or config key |
+| [progress-file.md](references/progress-file.md) | you watch or parse a progress file |
 | [exit-codes.md](references/exit-codes.md) | you write a script that branches on exit codes |

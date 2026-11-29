@@ -69,6 +69,16 @@ func stdinFile(data []byte) (*os.File, error) {
 	return f, nil
 }
 
+// DirOf returns the working directory opts would set ("" = inherit), for
+// tests that fake a Runner.
+func DirOf(opts []RunOption) string {
+	c := &runConfig{}
+	for _, o := range opts {
+		o(c)
+	}
+	return c.dir
+}
+
 // StdinOf returns what opts would send to stdin, for tests that fake a Runner.
 func StdinOf(opts []RunOption) []byte {
 	c := &runConfig{}

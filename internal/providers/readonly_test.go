@@ -17,12 +17,21 @@ type reviewRunner struct {
 	stdout []byte
 	args   []string
 	stdin  string
-	files  map[string]string // flag → file content
+	// dir is the working directory the call ran in ("" = the caller's);
+	// dirEntries counts what was in it at the time.
+	dir        string
+	dirEntries int
+	files      map[string]string // flag → file content
 }
 
 func (r *reviewRunner) Run(_ context.Context, _ string, args []string, opts ...core.RunOption) (*core.SubprocessResult, error) {
 	r.args = args
 	r.stdin = string(core.StdinOf(opts))
+	r.dir = core.DirOf(opts)
+	if r.dir != "" {
+		entries, _ := os.ReadDir(r.dir)
+		r.dirEntries = len(entries)
+	}
 	r.files = map[string]string{}
 	for i, a := range args {
 		if (a == "--prompt-file" || a == "--output-schema" || (a == "--json-schema" && i+1 < len(args) && !strings.HasPrefix(args[i+1], "{"))) && i+1 < len(args) {
@@ -118,6 +127,18 @@ func TestReviewModeKeepsThePromptOffArgvAndIsReadOnly(t *testing.T) {
 			if got := c.schema(r); !strings.Contains(got, `"failing_scenario"`) {
 				t.Errorf("schema not passed: %q", got)
 			}
+			if c.name == "agy" {
+				// agy cannot be made read-only, so it runs where there is
+				// nothing to write over: an empty directory, removed after.
+				if r.dir == "" || r.dirEntries != 0 {
+					t.Errorf("agy ran in %q with %d entries; want a fresh empty directory", r.dir, r.dirEntries)
+				}
+				if _, err := os.Stat(r.dir); err == nil {
+					t.Errorf("agy's scratch directory %s was not removed", r.dir)
+				}
+			} else if r.dir != "" {
+				t.Errorf("%s ran in %q; want the caller's directory (the repo)", c.name, r.dir)
+			}
 			if res.Content != answer {
 				t.Errorf("Content = %q, want the structured answer", res.Content)
 			}
@@ -147,4 +168,15 @@ func argAfter(args []string, flag string) string {
 
 func jsonQuote(s string) string {
 	return `"` + strings.ReplaceAll(s, `"`, `\"`) + `"`
+}
+
+// TestGrokReviewUsesStructuredOutputWhenTextIsEmpty — the schema'd answer is
+// the result; an empty free-text field must not fail the call.
+func TestGrokReviewUsesStructuredOutputWhenTextIsEmpty(t *testing.T) {
+	r := &reviewRunner{stdout: []byte(`{"type":"result","subtype":"success","is_error":false,"result":"","structured_output":` + answer + `}` + "\n")}
+	res, err := providers.NewGrokProvider(defaultConfig(t), r).Invoke(context.Background(), "p",
+		providers.InvokeOptions{ReadOnly: true, Schema: core.ReviewSchema})
+	if err != nil || res.Content != answer {
+		t.Fatalf("got %v, %v; want the structured answer", res, err)
+	}
 }

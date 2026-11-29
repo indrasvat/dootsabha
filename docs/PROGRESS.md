@@ -218,6 +218,7 @@ All 4 items addressed in PRD v1.6.
 | 711 | Stop agents when dootsabha is signalled; per-call default 15m (#33) | DONE | — |
 | 712 | `--progress-file`: NDJSON stage events while a run is in flight (#34) | DONE | — |
 | 713 | Skill review: lead to the right call fast; no model names; examples cut | DONE | — |
+| 714 | `review --diff` + `--prior`: read-only diff review that converges (#44, #45) | IN PROGRESS | — |
 
 ### What Works End-to-End (712)
 

@@ -7,7 +7,7 @@
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
-BINARY="$ROOT/bin/dootsabha"
+BINARY="${DOOTSABHA_TEST_BINARY:-$ROOT/bin/dootsabha}"
 MOCK_DIR="$ROOT/testdata/mock-providers"
 export DOOTSABHA_PROVIDERS_CLAUDE_BINARY="$MOCK_DIR/mock-claude"
 export DOOTSABHA_PROVIDERS_CODEX_BINARY="$MOCK_DIR/mock-codex"
@@ -25,7 +25,7 @@ OUT="$W/out"
 mkdir -p "$OUT"
 
 P0='{"severity":"P0","file":"bank.go","line":4,"claim":"Withdraw error discarded","failing_scenario":"balance 10, amt 20: the destination is credited anyway","fix":"return the error"}'
-P1='{"severity":"P1","file":"bank.go","line":5,"claim":"negative amt not rejected","failing_scenario":"amt -5 moves money backwards","fix":"reject amt <= 0"}'
+P1='{"severity":"P1","file":"ledger.go","line":4,"claim":"Entries is unsynchronised","failing_scenario":"two goroutines append at once and an entry is lost","fix":"guard it with a mutex"}'
 answer() { printf '{"findings":[%s],"prior":[%s],"notes":"%s"}' "$1" "${2:-}" "${3:-}"; }
 
 # fixture: base commit, then an uncommitted change with a planted P0 and P1.
@@ -34,8 +34,10 @@ fixture() {
   mkdir -p "$r" && cd "$r"
   git init -q -b main
   printf 'package bank\n\nfunc Transfer(from, to *Account, amt int) error {\n\treturn nil\n}\n' > bank.go
-  git add bank.go && git -c user.name=t -c user.email=t@t commit -qm base
+  printf 'package bank\n\n// Ledger\n' > ledger.go
+  git add bank.go ledger.go && git -c user.name=t -c user.email=t@t commit -qm base
   printf 'package bank\n\nfunc Transfer(from, to *Account, amt int) error {\n\t_ = from.Withdraw(amt)\n\tto.Balance += amt\n\treturn nil\n}\n' > bank.go
+  printf 'package bank\n\n// Ledger records transfers.\nvar Entries []int\n' > ledger.go
 }
 
 # run <name> <args...>: run the binary in --json mode, recording exit code and document.
@@ -98,14 +100,14 @@ check "argv: every reviewer got the diff in its prompt" '[ "$(grep -l "from.With
 fixture r2
 MOCK_CODEX_REVIEW=$(answer "$P0,$P1") run r2-round1 --diff main --reviewers codex,grok
 cp "$OUT/r2-round1.json" "$W/r1.json"
-# The fix: the discarded error is handled (anchor gone); the P1 line is untouched.
+# The fix: the discarded error is handled in bank.go; ledger.go is not touched.
 printf 'package bank\n\nfunc Transfer(from, to *Account, amt int) error {\n\tif err := from.Withdraw(amt); err != nil {\n\t\treturn err\n\t}\n\tto.Balance += amt\n\treturn nil\n}\n' > bank.go
 V_CLOSED='{"id":"f1","status":"closed","evidence":"bank.go:4"},{"id":"f2","status":"closed","evidence":"claims fixed"}'
 OOS='{"severity":"P2","file":"bank.go","line":1,"claim":"package comment","failing_scenario":"s","fix":"f"}'
 MOCK_REVIEW_LOG="$W/log-r2" MOCK_CODEX_REVIEW=$(answer "$OOS" "$V_CLOSED") run r2 --diff main --prior "$W/r1.json"
 check "round 2: exit 0, round 2, reviewers carried from round 1" '[ "$(rc r2)" = 0 ] && [ "$(q r2 .meta.round)" = 2 ] && [ "$(q r2 '"'"'.meta.reviewers|join(",")'"'"')" = codex,grok ]'
-check "round 2: f1 closed (anchor removed by the fix)" '[ "$(q r2 '"'"'.data.findings[]|select(.id=="f1").status'"'"')" = closed ]'
-check "round 2: f2 still_open (model said closed, anchor untouched)" '[ "$(q r2 '"'"'.data.findings[]|select(.id=="f2").status'"'"')" = still_open ]'
+check "round 2: f1 closed (the fix reached it)" '[ "$(q r2 '"'"'.data.findings[]|select(.id=="f1").status'"'"')" = closed ]'
+check "round 2: f2 still_open (a closed vote, but the fix never came near ledger.go)" '[ "$(q r2 '"'"'.data.findings[]|select(.id=="f2").status'"'"')" = still_open ]'
 check "round 2: verdict FIX on the still-open P1" '[ "$(q r2 .data.verdict)" = FIX ]'
 check "round 2: an off-fix finding is out_of_scope, id continues at f3" '[ "$(q r2 '"'"'.data.out_of_scope[0].id'"'"')" = f3 ] && [ "$(q r2 '"'"'.data.findings|length'"'"')" = 2 ]'
 check "round 2: the uncommitted fix is in the delta" 'grep -q "+	if err := from.Withdraw(amt); err != nil {" "$W/log-r2/codex.1.prompt"'
@@ -143,7 +145,7 @@ run empty --diff main --reviewers codex
 git stash pop -q
 check "an empty diff: exit 2" '[ "$(rc empty)" = 2 ]'
 set +e; ( cd "$W/repo-usage" && "$BINARY" review --diff main --reviewers codex --json > r1.json 2> "$OUT/redirect.err" ); echo $? > "$OUT/redirect.rc"; set -e
-check "stdout redirected into the tree: exit 2, says why" '[ "$(rc redirect)" = 2 ] && grep -q "untracked file in the working tree" "$OUT/redirect.err"'
+check "stdout redirected into the tree: exit 2, says why" '[ "$(rc redirect)" = 2 ] && grep -q "a file in the working tree under review" "$OUT/redirect.err"'
 rm -f "$W/repo-usage/r1.json"
 echo "the change handles Withdraw errors" > "$W/repo-usage/brief.md"
 run brief-in --diff main --reviewers codex --brief "$W/repo-usage/brief.md"
@@ -160,6 +162,57 @@ check "a reviewer timing out: exit 4, kind timeout" '[ "$(rc slow)" = 4 ] && [ "
 check "a reviewer timing out: the other's answer kept, verdict INCOMPLETE" '[ "$(q slow '"'"'.meta.providers.grok'"'"')" = ok ] && [ "$(q slow .data.verdict)" = INCOMPLETE ]'
 run alias-run --antar main --sameekshak agy --seema P2
 check "Devanagari aliases drive the same review" '[ "$(rc alias-run)" = 0 ] && [ "$(q alias-run .meta.fail_on)" = P2 ] && [ "$(q alias-run '"'"'.meta.reviewers|join(",")'"'"')" = agy ]'
+
+# Round-1 dogfood findings, each pinned (dootsabha reviewing this very change).
+fixture base
+MOCK_GROK_FAIL=1 run inc1 --diff main --reviewers codex,grok
+cp "$OUT/inc1.json" "$W/inc1.json"
+check "an incomplete round sets no baseline" '[ "$(q inc1 .meta.baseline)" = null ] && [ "$(rc inc1)" = 5 ]'
+MOCK_REVIEW_LOG="$W/log-inc" run inc2 --diff main --prior "$W/inc1.json"
+check "after an incomplete round, the same tree is reviewed in full again, not skipped" \
+  'grep -q "Review this change" "$W/log-inc/grok.1.prompt" && [ "$(q inc2 .meta.providers.grok)" = ok ]'
+check "a complete round sets the baseline to its snapshot" '[ "$(q inc2 .meta.baseline)" = "$(q inc2 .meta.snapshot)" ]'
+git branch base
+run moved1 --diff base --reviewers codex
+cp "$OUT/moved1.json" "$W/moved1.json"
+git -c user.name=t -c user.email=t@t commit -q --allow-empty -m "elsewhere" && git branch -f base HEAD
+run moved2 --diff base --prior "$W/moved1.json"
+check "the base moved between rounds: exit 2" '[ "$(rc moved2)" = 2 ] && grep -q "the base moved" "$OUT/moved2.err"'
+git checkout -q -b topic && git -c user.name=t -c user.email=t@t commit -qam "the change" && git checkout -q main
+run range-mismatch --diff main..topic --reviewers codex
+check "a range whose end is not checked out: exit 2" '[ "$(rc range-mismatch)" = 2 ] && grep -q "working tree is not" "$OUT/range-mismatch.err"'
+git checkout -q topic
+run range-ok --diff main...topic --reviewers codex
+check "a range whose end is checked out, clean: exit 0" '[ "$(rc range-ok)" = 0 ]'
+
+fixture failed
+python3 -c 'print("\n".join("line %d" % i for i in range(40000)))' > big.txt
+run failed1 --diff main --reviewers codex
+cp "$OUT/failed1.json" "$W/failed1.json"
+rm big.txt
+run failed2 --diff main --prior "$W/failed1.json"
+check "a refused round cannot be a --prior (it reviewed nothing)" '[ "$(q failed1 .meta.stopped)" = usage ] && [ "$(rc failed2)" = 2 ]'
+
+fixture tamper
+MOCK_CODEX_WRITE=.git/hooks/pre-commit run hook --diff main --reviewers codex,grok
+check "a reviewer that plants a git hook: tree_changed, exit 5, never SHIP" \
+  '[ "$(rc hook)" = 5 ] && [ "$(q hook .meta.tree_changed)" = true ] && [ "$(q hook .data.verdict)" != SHIP ]'
+rm -f .git/hooks/pre-commit
+MOCK_AGY_WRITE=WROTE.txt run agy-scratch --diff main --reviewers agy
+check "agy runs in a scratch dir: its write never reaches the repo" '[ "$(rc agy-scratch)" = 0 ] && [ ! -e WROTE.txt ]'
+printf 'keep me\n' > notes.txt && git add notes.txt && git -c user.name=t -c user.email=t@t commit -qm notes
+set +e; "$BINARY" review --diff main --reviewers codex --json >> notes.txt 2> "$OUT/tracked.err"; echo $? > "$OUT/tracked.rc"; set -e
+check "stdout appended to a tracked file: exit 2, the file keeps its bytes" \
+  '[ "$(rc tracked)" = 2 ] && [ "$(head -1 notes.txt)" = "keep me" ]'
+git checkout -q -- notes.txt
+cp notes.txt progress-here.txt && git add progress-here.txt && git -c user.name=t -c user.email=t@t commit -qm p
+set +e; "$BINARY" review --diff main --reviewers codex --json --progress-file progress-here.txt > "$OUT/inprog.json" 2>/dev/null; echo $? > "$OUT/inprog.rc"; set -e
+check "a progress file inside the tree: exit 2, and it is never emptied" '[ "$(rc inprog)" = 2 ] && [ "$(cat progress-here.txt)" = "keep me" ]'
+MOCK_CODEX_REVIEW='{"findings":null,"prior":null,"notes":null}' run nulls --diff main --reviewers codex
+check "an all-null answer is not a clean review (exit 3, never SHIP)" '[ "$(rc nulls)" = 3 ] && [ "$(q nulls .data.verdict)" != SHIP ]'
+DOT='{"severity":"P0","file":"./bank.go","line":4,"claim":"c","failing_scenario":"s","fix":"f"}'
+MOCK_CODEX_REVIEW=$(answer "$DOT") run dotpath --diff main --reviewers codex
+check "a finding on ./bank.go is bank.go: in scope, verdict FIX" '[ "$(q dotpath .data.verdict)" = FIX ] && [ "$(q dotpath .data.findings[0].file)" = bank.go ]'
 
 echo
 echo "review --diff: $PASS passed, $FAIL failed"

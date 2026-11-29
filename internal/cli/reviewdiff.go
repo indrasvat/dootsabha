@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -56,6 +57,8 @@ type reviewDiffMeta struct {
 	From          string            `json:"from"`
 	Snapshot      string            `json:"snapshot"`
 	PriorSnapshot *string           `json:"prior_snapshot"`
+	Baseline      *string           `json:"baseline"` // snapshot of the last round every reviewer completed
+	LastID        int               `json:"last_id"`  // highest finding number ever assigned in this loop
 	DiffBytes     int               `json:"diff_bytes"`
 	FailOn        string            `json:"fail_on"`
 	TreeChanged   bool              `json:"tree_changed"`
@@ -119,10 +122,48 @@ func runDiffReview(cmd *cobra.Command, o diffReview) error {
 		return failDoc(doc, core.ExitUsage, "usage", fmt.Sprintf(format, a...))
 	}
 
-	// ── Everything that can be wrong with the command line, before any call ──
+	// ── The review's own files stay out of the tree it snapshots. Checked
+	// before the progress file is opened, because opening empties it. ──
+	cwd, err := os.Getwd()
+	if err != nil {
+		vetoProgress()
+		return usage("%s", err)
+	}
+	repo, err := core.OpenRepo(ctx, cwd)
+	if err != nil {
+		vetoProgress()
+		return usage("%s", err)
+	}
+	own := []struct{ flag, path string }{{"--progress-file", progressPath()}, {"--prior", o.prior}, {"--brief", o.brief}}
+	for _, p := range own {
+		if p.path == "" {
+			continue
+		}
+		in, err := repo.InWorkingTree(ctx, p.path)
+		if err != nil || in {
+			vetoProgress()
+			if err != nil {
+				return usage("%s %s: %s", p.flag, p.path, err)
+			}
+			return usage("%s %s is inside the working tree under review, so it would become part of the change; "+
+				"keep review files outside it (e.g. in \"$(git rev-parse --git-dir)\") or gitignore them", p.flag, p.path)
+		}
+	}
+	if rel, err := repo.FileInTree(ctx, os.Stdout); err != nil || rel != "" {
+		vetoProgress()
+		if err != nil {
+			return usage("%s", err)
+		}
+		return usage("stdout is %s, a file in the working tree under review, so the result would become part of "+
+			"the change; redirect it outside (e.g. > \"$(git rev-parse --git-dir)/r1.json\")", rel)
+	}
+	if err := startProgress(cmd); err != nil {
+		return failDoc(doc, core.ExitUsage, "usage", err.Error())
+	}
+
+	// ── Everything else that can be wrong, before any agent is built ──
 	var prior *reviewDoc
 	if o.prior != "" {
-		var err error
 		if prior, err = readPrior(o.prior); err != nil {
 			return usage("--prior %s: %s", o.prior, err)
 		}
@@ -150,12 +191,13 @@ func runDiffReview(cmd *cobra.Command, o diffReview) error {
 	}
 	if prior != nil {
 		doc.Meta.Round = prior.Meta.Round + 1
+		doc.Meta.LastID = prior.Meta.LastID
 		doc.Data.Brief = prior.Data.Brief
 		doc.Data.Findings = prior.Data.Findings
 	}
 	if doc.Meta.Round > maxRounds {
-		// The cap is checked before any agent is built, so a capped loop
-		// costs nothing. The verdict stands as the last round left it.
+		// Checked before any agent is built, so a capped loop costs nothing.
+		// The verdict stands as the last round left it.
 		stopped := "round_cap"
 		doc.Meta.Stopped = &stopped
 		doc.Meta.Round = prior.Meta.Round
@@ -171,93 +213,89 @@ func runDiffReview(cmd *cobra.Command, o diffReview) error {
 		}
 		doc.Data.Brief = string(b)
 	}
-
 	cfg, err := core.LoadConfig(configFile)
 	if err != nil {
 		return failDoc(doc, core.ExitConfig, "config", fmt.Sprintf("load config: %s", err))
 	}
 
 	// ── The change under review ──
-	cwd, err := os.Getwd()
-	if err != nil {
-		return usage("%s", err)
-	}
-	repo, err := core.OpenRepo(ctx, cwd)
-	if err != nil {
-		return usage("%s", err)
-	}
-	// The review's own files must stay out of the tree it snapshots, or round 2
-	// reviews the round-1 result and a progress file trips the write check.
-	own := []struct{ flag, path string }{{"--prior", o.prior}, {"--brief", o.brief}, {"--progress-file", target.path}}
-	for _, p := range own {
-		if p.path == "" {
-			continue
-		}
-		if in, err := repo.InWorkingTree(ctx, p.path); err != nil {
-			return usage("%s %s: %s", p.flag, p.path, err)
-		} else if in {
-			return usage("%s %s is inside the working tree under review, so it would become part of the change; "+
-				"keep review files outside it (e.g. in \"$(git rev-parse --git-dir)\") or gitignore them", p.flag, p.path)
-		}
-	}
-	if rel, err := repo.UntrackedFile(ctx, os.Stdout); err != nil {
-		return usage("%s", err)
-	} else if rel != "" {
-		return usage("stdout is %s, an untracked file in the working tree under review, so the result would become "+
-			"part of the change; redirect it outside (e.g. > \"$(git rev-parse --git-dir)/r1.json\") or gitignore it", rel)
-	}
 	spec, err := repo.ResolveDiffSpec(ctx, o.diff)
 	if err != nil {
 		return usage("%s", err)
 	}
 	doc.Meta.From = spec.From
+	if prior != nil && prior.Meta.From != spec.From {
+		return usage("--diff %s now starts at %s, but --prior %s reviewed from %s: the base moved, so the delta would hide "+
+			"changes no reviewer saw; start again at round 1", o.diff, short(spec.From), o.prior, short(prior.Meta.From))
+	}
+	stateBefore, err := repo.GitState(ctx)
+	if err != nil {
+		return usage("read the repository's state: %s", err)
+	}
 	treeBefore, err := repo.Snapshot(ctx)
 	if err != nil {
-		return failDoc(doc, core.ExitError, "provider", err.Error())
+		return usage("snapshot the working tree: %s", err)
 	}
 	snapshot := treeBefore
 	if spec.IsRange {
+		// Reviewers read files from the checkout, so it must be the tree under
+		// review; otherwise they judge one version and the anchors another.
 		if snapshot, err = repo.TreeOf(ctx, spec.To); err != nil {
 			return usage("%s", err)
+		}
+		if snapshot != treeBefore {
+			return usage("--diff %s reviews commits, but the working tree is not %s; check out %s with no other changes, "+
+				"or review the working tree with --diff <base>", o.diff, short(spec.To), short(spec.To))
 		}
 	}
 	doc.Meta.Snapshot = snapshot
 
-	diffFrom := spec.From
+	// Round 2+ reviews the change since the last COMPLETE round (its
+	// baseline). A round a reviewer missed never advances the baseline, so
+	// what that reviewer did not see is reviewed again, not skipped.
+	diffFrom, deltaMode := spec.From, false
 	if prior != nil {
-		ps := prior.Meta.Snapshot
-		if !objectID.MatchString(ps) || !repo.HasObject(ctx, ps) {
-			return usage("--prior %s: its snapshot %q is not in this repository (pruned, or from another clone); start again at round 1", o.prior, ps)
+		for _, sha := range []*string{&prior.Meta.Snapshot, prior.Meta.Baseline} {
+			if sha == nil {
+				continue
+			}
+			if !objectID.MatchString(*sha) || !repo.IsTree(ctx, *sha) {
+				return usage("--prior %s: snapshot %q is not a tree in this repository (pruned, or another clone); start again at round 1", o.prior, *sha)
+			}
 		}
+		ps := prior.Meta.Snapshot
 		doc.Meta.PriorSnapshot = &ps
-		diffFrom = ps
+		if prior.Meta.Baseline != nil {
+			diffFrom, deltaMode = *prior.Meta.Baseline, true
+		}
 	}
 	diff, err := repo.Diff(ctx, diffFrom, snapshot, 3)
 	if err != nil {
-		return failDoc(doc, core.ExitError, "provider", err.Error())
+		return usage("%s", err)
 	}
 	doc.Meta.DiffBytes = len(diff)
 	if len(diff) > maxDiffBytes {
 		return usage("the diff is %d bytes, over the %d-byte cap; narrow --diff or review in parts", len(diff), maxDiffBytes)
 	}
-	if prior == nil && strings.TrimSpace(diff) == "" {
+	if !deltaMode && strings.TrimSpace(diff) == "" {
 		return usage("--diff %s: nothing to review, the diff is empty", o.diff)
 	}
-	zero, err := repo.Diff(ctx, diffFrom, snapshot, 0)
+	reviewDelta, err := repo.Delta(ctx, diffFrom, snapshot)
 	if err != nil {
-		return failDoc(doc, core.ExitError, "provider", err.Error())
+		return usage("%s", err)
 	}
-	touched := core.ParseTouchedLines(zero)
-	inScope := func(file string, line int) bool {
-		if prior == nil {
-			return touched.Has(file)
+	// Carried findings are numbered in the prior round's snapshot; this is
+	// how that snapshot changed, for moving them and for judging a close.
+	lineDelta := core.Delta{}
+	if prior != nil {
+		if lineDelta, err = repo.Delta(ctx, prior.Meta.Snapshot, snapshot); err != nil {
+			return usage("%s", err)
 		}
-		return touched.Touches(file, line)
 	}
-
 	var open []core.Finding
 	for _, f := range doc.Data.Findings {
 		if core.Unresolved(f) && dismiss[f.ID] == "" {
+			f.Line = lineDelta.MapLine(f.File, f.Line)
 			open = append(open, f)
 		}
 	}
@@ -267,7 +305,7 @@ func runDiffReview(cmd *cobra.Command, o diffReview) error {
 	defer budget.Close()
 	outcome := newOutcome(budget)
 	runner := &core.SubprocessRunner{}
-
+	warnGrokInTempDir(reviewers, true)
 	progress.runStarted(run{
 		command: "review", agents: reviewers,
 		timeout: budget.PerInvoke(), sessionTimeout: budget.SessionLimit(),
@@ -277,13 +315,13 @@ func runDiffReview(cmd *cobra.Command, o diffReview) error {
 	reports := make([]core.NamedReport, len(reviewers))
 	entries := make([]reviewerEntry, len(reviewers))
 	callErrs := make([]error, len(reviewers))
-	skipCalls := prior != nil && strings.TrimSpace(diff) == ""
+	skipCalls := deltaMode && strings.TrimSpace(diff) == ""
 	if skipCalls {
 		for i, name := range reviewers {
 			entries[i] = reviewerEntry{Provider: name, Parse: "not_run"}
 		}
 	} else {
-		prompt := core.BuildReviewPrompt(doc.Meta.Round, o.diff, doc.Data.Brief, diff, open)
+		prompt := core.BuildReviewPrompt(!deltaMode, doc.Meta.Round, o.diff, doc.Data.Brief, diff, open)
 		opts := providers.InvokeOptions{Model: o.model, Timeout: budget.PerInvoke(), ReadOnly: true, Schema: core.ReviewSchema}
 		provs := make([]providers.Provider, len(reviewers))
 		for i, name := range reviewers {
@@ -305,39 +343,42 @@ func runDiffReview(cmd *cobra.Command, o diffReview) error {
 				callErrs[i] = err
 				entries[i] = toReviewerEntry(name, res, report, raw, err)
 				if err == nil {
-					reports[i] = core.NamedReport{Provider: name, Report: report}
+					reports[i] = core.NamedReport{Provider: name, Report: normalizeReport(report, repo.Root)}
 				}
 			})
 		}
 		wg.Wait()
 	}
 
-	treeAfter, err := repo.Snapshot(ctx)
-	if err != nil {
-		outcome.Fail("working-tree", err)
-	} else if treeAfter != treeBefore {
+	// ── Did anything change while they ran? ──
+	checkFailed := false
+	tamper := func(msg string) {
 		doc.Meta.TreeChanged = true
-		outcome.Fail("working-tree", fmt.Errorf("the working tree changed while reviewers ran (%s → %s); a reviewer wrote to the repository", short(treeBefore), short(treeAfter)))
+		outcome.Fail("working-tree", errors.New(msg))
+		doc.Errors = append(doc.Errors, reviewError{Stage: "tree_check", Kind: "provider", Message: msg})
+	}
+	if stateAfter, err := repo.GitState(ctx); err != nil {
+		checkFailed = true
+	} else if stateAfter != stateBefore {
+		// Not snapshotting again: a filter or hook planted in .git/config
+		// would run inside that `git add`.
+		tamper("the repository's HEAD, refs, config, hooks or info files changed while reviewers ran; inspect .git before trusting it")
+	} else if treeAfter, err := repo.Snapshot(ctx); err != nil {
+		checkFailed = true
+	} else if treeAfter != treeBefore {
+		tamper(fmt.Sprintf("the working tree changed while reviewers ran (%s → %s); inspect `git status` before trusting it",
+			short(treeBefore), short(treeAfter)))
+	}
+	if checkFailed {
+		msg := "could not check the working tree after the review; treat it as possibly changed"
+		outcome.Fail("working-tree", errors.New(msg))
+		doc.Errors = append(doc.Errors, reviewError{Stage: "tree_check", Kind: "provider", Message: msg})
 	}
 
 	// ── Findings, statuses, verdict: decided here, never by a model ──
-	files := map[string]string{}
-	fileAt := func(tree, file string) string {
-		key := tree + ":" + file
-		if c, ok := files[key]; ok {
-			return c
-		}
-		c, _, _ := repo.Show(ctx, tree, file)
-		files[key] = c
-		return c
-	}
 	anchorOf := func(file string, line int) *string {
-		return core.AnchorAt(strings.Split(fileAt(snapshot, file), "\n"), line)
-	}
-	anchorUntouched := func(f core.Finding) bool {
-		now := core.AnchorCount(fileAt(snapshot, f.File), *f.Anchor)
-		before := core.AnchorCount(fileAt(prior.Meta.Snapshot, f.File), *f.Anchor)
-		return now > 0 && now >= before
+		content, _, _ := repo.Show(ctx, snapshot, file)
+		return core.AnchorAt(strings.Split(content, "\n"), line)
 	}
 	votes := map[string][]core.Vote{}
 	for _, nr := range reports {
@@ -348,34 +389,56 @@ func runDiffReview(cmd *cobra.Command, o diffReview) error {
 			votes[v.ID] = append(votes[v.ID], core.Vote{Provider: nr.Provider, Status: v.Status, Evidence: v.Evidence})
 		}
 	}
-	reconciled := core.ReconcilePrior(doc.Data.Findings, votes, anchorUntouched, dismiss)
-	nextID := 0
-	if prior != nil {
-		nextID = core.MaxFindingID(prior.Data.Findings, prior.Data.OutOfScope)
+	var carried []core.Finding
+	if skipCalls {
+		// Nothing changed and no one looked: statuses stand, dismissals apply.
+		for _, f := range doc.Data.Findings {
+			if reason, ok := dismiss[f.ID]; ok && core.Unresolved(f) {
+				f.Status, f.DismissReason = core.StatusDismissed, reason
+			}
+			carried = append(carried, f)
+		}
+	} else {
+		fixReached := func(f core.Finding) bool { return lineDelta.Reaches(f.File, f.Line) }
+		carried = core.ReconcilePrior(doc.Data.Findings, votes, fixReached, dismiss)
 	}
-	fresh, outOfScope := core.SplitScope(core.NewFindings(reports, doc.Meta.Round, nextID, anchorOf), inScope)
-	reconciled = append(reconciled, fresh...)
-	doc.Data.Findings = reconciled
+	for i := range carried {
+		carried[i].Line = lineDelta.MapLine(carried[i].File, carried[i].Line)
+	}
+	doc.Meta.LastID = max(doc.Meta.LastID, core.MaxFindingID(doc.Data.Findings))
+	inScope := func(file string, line int) bool {
+		if !deltaMode {
+			return reviewDelta.Has(file)
+		}
+		return reviewDelta.TouchesNew(file, line)
+	}
+	fresh, outOfScope := core.SplitScope(core.NewFindings(reports, doc.Meta.Round, doc.Meta.LastID, anchorOf), inScope)
+	doc.Meta.LastID = max(doc.Meta.LastID, core.MaxFindingID(fresh, outOfScope))
+	carried = append(carried, fresh...)
+	doc.Data.Findings = carried
 	if outOfScope != nil {
 		doc.Data.OutOfScope = outOfScope
 	}
-	reviewerFailed := doc.Meta.TreeChanged || slices.ContainsFunc(callErrs, func(e error) bool { return e != nil })
+	reviewerFailed := doc.Meta.TreeChanged || checkFailed || slices.ContainsFunc(callErrs, func(e error) bool { return e != nil })
 	doc.Data.Verdict = core.ComputeVerdict(doc.Data.Findings, failOn, reviewerFailed)
+	// The baseline advances only past a round every reviewer completed.
+	switch {
+	case !reviewerFailed:
+		doc.Meta.Baseline = &snapshot
+	case prior != nil:
+		doc.Meta.Baseline = prior.Meta.Baseline
+	}
 	doc.Data.Reviewers = entries
 	for i, e := range entries {
-		doc.Meta.Providers[e.Provider] = map[bool]string{true: "ok", false: "error"}[callErrs[i] == nil]
-		if e.Parse == "not_run" {
+		switch {
+		case e.Parse == "not_run":
 			doc.Meta.Providers[e.Provider] = "not_run"
+		case callErrs[i] == nil:
+			doc.Meta.Providers[e.Provider] = "ok"
+		default:
+			doc.Meta.Providers[e.Provider] = "error"
+			doc.Errors = append(doc.Errors, providerError(e.Provider, callErrs[i]))
 		}
-		if err := callErrs[i]; err != nil {
-			doc.Errors = append(doc.Errors, providerError(e.Provider, err))
-		}
-	}
-	if doc.Meta.TreeChanged {
-		doc.Errors = append(doc.Errors, reviewError{
-			Stage: "tree_check", Kind: "provider",
-			Message: "the working tree changed while reviewers ran; inspect `git status` before trusting it",
-		})
 	}
 	doc.Meta.DurationMs = time.Since(start).Milliseconds()
 
@@ -387,6 +450,21 @@ func runDiffReview(cmd *cobra.Command, o diffReview) error {
 		renderDiffReview(rc, doc)
 	}
 	return outcome.Exit(fmt.Sprintf("verdict %s; see errors for the reviewers that failed", doc.Data.Verdict))
+}
+
+// normalizeReport rewrites each finding's file as the repo-relative path git
+// uses, so "./bank.go" or an absolute path inside the repo means bank.go.
+func normalizeReport(r *core.Report, root string) *core.Report {
+	for i, f := range r.Findings {
+		p := f.File
+		if filepath.IsAbs(p) {
+			if rel, err := filepath.Rel(core.ResolveExisting(root), core.ResolveExisting(p)); err == nil && !strings.HasPrefix(rel, "..") {
+				p = rel
+			}
+		}
+		r.Findings[i].File = filepath.ToSlash(filepath.Clean(p))
+	}
+	return r
 }
 
 // resolveRoundSettings applies a later round's defaults: what the prior round
@@ -534,7 +612,13 @@ func providerError(name string, err error) reviewError {
 
 // failDoc ends the run with a usage, config or internal error, still writing
 // the one JSON document --json promises.
+//
+// The document is marked stopped, so it can never serve as a --prior: no
+// reviewer looked at anything.
 func failDoc(doc *reviewDoc, code int, kind, msg string) error {
+	if doc.Meta.Stopped == nil {
+		doc.Meta.Stopped = &kind
+	}
 	if jsonOutput {
 		doc.Errors = append(doc.Errors, reviewError{Stage: "review", Kind: kind, Message: msg})
 		if doc.Data.Verdict == "" {

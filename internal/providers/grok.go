@@ -149,13 +149,12 @@ func (p *GrokProvider) Invoke(ctx context.Context, prompt string, opts InvokeOpt
 	if res.ExitCode != 0 {
 		return nil, fmt.Errorf("grok: %s", grokFailureMessage(res))
 	}
-	if strings.TrimSpace(last.Result) == "" {
-		return nil, fmt.Errorf("grok invoke: empty response")
-	}
-
 	content := last.Result
 	if opts.Schema != nil && hasJSON(last.StructuredOutput) {
-		content = string(last.StructuredOutput)
+		content = string(last.StructuredOutput) // the answer, even when the text result is empty
+	}
+	if strings.TrimSpace(content) == "" {
+		return nil, fmt.Errorf("grok invoke: empty response")
 	}
 	result := &ProviderResult{
 		Content:   content,

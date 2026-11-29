@@ -16,33 +16,41 @@ Severity:
 Every finding needs: file (repo-relative), line (as the file is now), claim, failing_scenario (a concrete input or state, and what goes wrong), fix. A finding without a concrete failing scenario is not a finding. Never rate a style preference above P3.
 `
 
-// BuildReviewPrompt writes the prompt for one review round. Round 1 reviews the
-// whole diff. Later rounds get the findings still open and only the fix made
-// since the last round, and may add a finding only on a line that fix changed —
-// the rule that makes rounds converge instead of rediscovering untouched code.
-func BuildReviewPrompt(round int, base, brief, diff string, open []Finding) string {
+// BuildReviewPrompt writes the prompt for one review round.
+//
+// full reviews the whole change: round 1, or a later round whose earlier
+// rounds were never completed by every reviewer. Otherwise the diff is only
+// the fix since the last complete round, and a new finding may sit only on a
+// line that fix changed — the rule that makes rounds converge instead of
+// rediscovering untouched code. open lists earlier findings to re-check.
+func BuildReviewPrompt(full bool, round int, base, brief, diff string, open []Finding) string {
 	var b strings.Builder
 	b.WriteString(reviewRubric)
 	if s := strings.TrimSpace(brief); s != "" {
 		fmt.Fprintf(&b, "\nWhat the change is meant to do, from its author:\n%s\n", s)
 	}
-	if round <= 1 {
-		fmt.Fprintf(&b, "\nReview this change (git diff %s, working tree included):\n\n```diff\n%s\n```\n", base, strings.TrimRight(diff, "\n"))
-		b.WriteString("\nReport every defect the change introduces or exposes. \"prior\" must be [].\n")
-		return b.String()
-	}
-	fmt.Fprintf(&b, "\nThis is round %d. These findings from earlier rounds are not resolved:\n\n", round)
-	for _, f := range open {
-		fmt.Fprintf(&b, "- %s [%s] %s:%d — %s\n", f.ID, f.Severity, f.File, f.Line, oneLine(f.Claim))
-		if f.FailingScenario != "" {
-			fmt.Fprintf(&b, "    scenario: %s\n", oneLine(f.FailingScenario))
+	if len(open) > 0 {
+		fmt.Fprintf(&b, "\nThis is round %d. These findings from earlier rounds are not resolved (lines as the files are now):\n\n", round)
+		for _, f := range open {
+			fmt.Fprintf(&b, "- %s [%s] %s:%d — %s\n", f.ID, f.Severity, f.File, f.Line, oneLine(f.Claim))
+			if f.FailingScenario != "" {
+				fmt.Fprintf(&b, "    scenario: %s\n", oneLine(f.FailingScenario))
+			}
 		}
 	}
-	fmt.Fprintf(&b, "\nThe diff below is ONLY the fix made since the last round:\n\n```diff\n%s\n```\n", strings.TrimRight(diff, "\n"))
-	b.WriteString(`
-For EVERY id above, add one entry to "prior": "closed" (evidence: the file:line that fixes it), "still_open" (evidence: why the fix does not), or "unverified" (you cannot tell).
-Put a finding in "findings" ONLY if it is on a line this fix changed — a bug the fix itself introduced. Anything else you notice goes in "notes"; it does not block.
-`)
+	if full {
+		fmt.Fprintf(&b, "\nReview this change (git diff %s):\n\n```diff\n%s\n```\n", base, strings.TrimRight(diff, "\n"))
+		b.WriteString("\nReport every defect the change introduces or exposes.\n")
+	} else {
+		fmt.Fprintf(&b, "\nThe diff below is ONLY the fix made since the last round:\n\n```diff\n%s\n```\n", strings.TrimRight(diff, "\n"))
+		b.WriteString("\nPut a finding in \"findings\" ONLY if it is on a line this fix changed — a bug the fix itself introduced. " +
+			"Anything else you notice goes in \"notes\"; it does not block.\n")
+	}
+	if len(open) > 0 {
+		b.WriteString(`For EVERY id above, add one entry to "prior": "closed" (evidence: the file:line that fixes it), "still_open" (evidence: why the fix does not), or "unverified" (you cannot tell).` + "\n")
+	} else {
+		b.WriteString("\"prior\" must be [].\n")
+	}
 	return b.String()
 }
 

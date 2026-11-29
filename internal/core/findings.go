@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"regexp"
-	"sort"
 	"strconv"
 	"strings"
 	"unicode"
@@ -141,18 +140,35 @@ func ParseReport(raw string) (*Report, error) {
 	if !strings.HasPrefix(s, "{") {
 		return nil, fmt.Errorf("not a JSON object")
 	}
-	var probe map[string]json.RawMessage
-	if err := json.Unmarshal([]byte(s), &probe); err != nil {
-		return nil, fmt.Errorf("decode: %w", err)
+	// The schema, enforced here too: every key present and not null, no
+	// unknown keys, nothing after the object. A CLI that ignored its schema
+	// must not slip a {"findings":null} through as a clean review.
+	if err := requireKeys([]byte(s), "", "findings", "prior", "notes"); err != nil {
+		return nil, err
 	}
-	for _, key := range []string{"findings", "prior", "notes"} {
-		if _, ok := probe[key]; !ok {
-			return nil, fmt.Errorf("missing %q", key)
+	var top struct {
+		Findings []json.RawMessage `json:"findings"`
+		Prior    []json.RawMessage `json:"prior"`
+	}
+	_ = json.Unmarshal([]byte(s), &top) // shape checked by the strict decode below
+	for i, f := range top.Findings {
+		if err := requireKeys(f, fmt.Sprintf("finding %d", i), "severity", "file", "line", "claim", "failing_scenario", "fix"); err != nil {
+			return nil, err
 		}
 	}
+	for i, p := range top.Prior {
+		if err := requireKeys(p, fmt.Sprintf("prior %d", i), "id", "status", "evidence"); err != nil {
+			return nil, err
+		}
+	}
+	dec := json.NewDecoder(strings.NewReader(s))
+	dec.DisallowUnknownFields()
 	var r Report
-	if err := json.Unmarshal([]byte(s), &r); err != nil {
+	if err := dec.Decode(&r); err != nil {
 		return nil, fmt.Errorf("decode: %w", err)
+	}
+	if rest := strings.TrimSpace(s[dec.InputOffset():]); rest != "" {
+		return nil, fmt.Errorf("text after the JSON object")
 	}
 	for i, f := range r.Findings {
 		if severityRank(f.Severity) < 0 {
@@ -163,6 +179,9 @@ func ParseReport(raw string) (*Report, error) {
 		}
 		if f.Line < 0 {
 			return nil, fmt.Errorf("finding %d: negative line", i)
+		}
+		if strings.TrimSpace(f.Claim) == "" || strings.TrimSpace(f.FailingScenario) == "" {
+			return nil, fmt.Errorf("finding %d: a finding needs a claim and a failing scenario", i)
 		}
 	}
 	for i, v := range r.Prior {
@@ -175,8 +194,26 @@ func ParseReport(raw string) (*Report, error) {
 	return &r, nil
 }
 
+// requireKeys checks that the object raw has every key, none of them null.
+func requireKeys(raw []byte, where string, keys ...string) error {
+	var m map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &m); err != nil || m == nil {
+		return fmt.Errorf("%s: not a JSON object", strings.TrimSpace("decode "+where))
+	}
+	for _, k := range keys {
+		v, ok := m[k]
+		if !ok || strings.TrimSpace(string(v)) == "null" {
+			if where == "" {
+				return fmt.Errorf("missing %q", k)
+			}
+			return fmt.Errorf("%s: missing %q", where, k)
+		}
+	}
+	return nil
+}
+
 // minAnchorLen keeps trivial lines out of anchors. A line like "}" or "return
-// nil" is in almost every file, so as an anchor it would block every close.
+// nil" says nothing about which code a finding is about.
 const minAnchorLen = 8
 
 // AnchorAt returns the trimmed text of 1-based line in lines, or nil when the
@@ -244,13 +281,13 @@ func Unresolved(f Finding) bool {
 //
 //   - dismissed stays dismissed; closed stays closed.
 //   - any still_open vote → still_open.
-//   - a closed vote → closed, unless anchorUntouched says the flagged line is
-//     still there as it was, which means the fix never reached it → still_open.
+//   - a closed vote → closed, but only if fixReached says the change came
+//     near the finding (Delta.Reaches); a vote alone is not evidence → still_open.
 //   - only unverified votes → unverified.
 //   - no vote at all → still_open. A reviewer can add findings, never erase one.
 //
 // dismiss maps ids to reasons and is applied first.
-func ReconcilePrior(prior []Finding, votes map[string][]Vote, anchorUntouched func(Finding) bool, dismiss map[string]string) []Finding {
+func ReconcilePrior(prior []Finding, votes map[string][]Vote, fixReached func(Finding) bool, dismiss map[string]string) []Finding {
 	out := make([]Finding, 0, len(prior))
 	for _, f := range prior {
 		if reason, ok := dismiss[f.ID]; ok {
@@ -277,10 +314,10 @@ func ReconcilePrior(prior []Finding, votes map[string][]Vote, anchorUntouched fu
 		case anyOpen:
 			f.Status = StatusStillOpen
 		case anyClosed:
-			if f.Anchor != nil && anchorUntouched(f) {
-				f.Status = StatusStillOpen
-			} else {
+			if fixReached(f) {
 				f.Status = StatusClosed
+			} else {
+				f.Status = StatusStillOpen
 			}
 		case anyUnverified:
 			f.Status = StatusUnverified
@@ -352,100 +389,91 @@ func ComputeVerdict(findings []Finding, failOn string, reviewerFailed bool) stri
 	return VerdictShip
 }
 
-// touchSlack is how far from a changed line a finding may sit and still count
-// as being about the change. Models cite lines one off; any wider and the
-// untouched code around a fix starts producing new blockers every round.
-const touchSlack = 1
+// scopeSlack is how far from a changed line a NEW finding may sit and still be
+// about the fix. Models cite lines one off; any wider and the untouched code
+// around a fix starts producing new blockers every round.
+const scopeSlack = 1
 
-// AnchorCount counts the lines of content whose trimmed text is anchor. A fix
-// that reached the flagged line lowers it; the same line elsewhere does not.
-func AnchorCount(content, anchor string) int {
-	n := 0
-	for line := range strings.SplitSeq(content, "\n") {
-		if strings.TrimSpace(line) == anchor {
-			n++
-		}
-	}
-	return n
+// closeWindow is how near the fix must come to a finding for a "closed" vote
+// to count. A fix often adds a guard a few lines above the flagged line rather
+// than editing it, so the flagged line itself need not change; but a fix ten
+// lines away, or in another file, is not evidence. Such a finding stays open
+// until a reviewer sees the fix there, or the caller dismisses it.
+const closeWindow = 10
+
+// Hunk is one changed region of a file, in -U0 line numbers. A count of 0 is a
+// pure insertion (old side) or pure deletion (new side) after Start.
+type Hunk struct {
+	OldStart, OldCount, NewStart, NewCount int
 }
 
-// TouchedLines records, per file, the new-side line ranges a diff changed.
-type TouchedLines map[string][][2]int
+// Delta is what changed between two snapshots: file → hunks. A file present
+// with no hunks changed without text lines (binary, mode): all of it counts.
+type Delta map[string][]Hunk
 
-var hunkHeader = regexp.MustCompile(`^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@`)
-
-// ParseTouchedLines reads a unified diff (best with -U0) and records the
-// new-side range of every hunk. A file the diff deletes has no new side, so
-// nothing in it can be touched.
-func ParseTouchedLines(diff string) TouchedLines {
-	tl := TouchedLines{}
-	file := ""
-	for line := range strings.SplitSeq(diff, "\n") {
-		switch {
-		case strings.HasPrefix(line, "diff --git "):
-			file = ""
-			// "diff --git a/x b/x": the b/ path is the fallback for a mode-only
-			// change, which has no +++ line.
-			if i := strings.LastIndex(line, " b/"); i >= 0 {
-				file = line[i+3:]
-				if _, ok := tl[file]; !ok {
-					tl[file] = nil
-				}
-			}
-		case strings.HasPrefix(line, "+++ "):
-			p := strings.TrimPrefix(line, "+++ ")
-			if p == "/dev/null" {
-				// Deleted: it stays listed as changed, with no lines to touch.
-				file = ""
-				continue
-			}
-			file = strings.TrimPrefix(p, "b/")
-			if _, ok := tl[file]; !ok {
-				tl[file] = nil
-			}
-		default:
-			m := hunkHeader.FindStringSubmatch(line)
-			if m == nil || file == "" {
-				continue
-			}
-			start, _ := strconv.Atoi(m[1])
-			count := 1
-			if m[2] != "" {
-				count, _ = strconv.Atoi(m[2])
-			}
-			end := start + count - 1
-			if count == 0 {
-				// A pure deletion: git reports the line before the gap.
-				end = start + 1
-			}
-			tl[file] = append(tl[file], [2]int{start, end})
-		}
-	}
-	return tl
+// Has reports whether the change touched file at all.
+func (d Delta) Has(file string) bool {
+	_, ok := d[file]
+	return ok
 }
 
-// Touches reports whether line in file is within touchSlack of a changed range.
-func (tl TouchedLines) Touches(file string, line int) bool {
-	for _, r := range tl[file] {
-		if line >= r[0]-touchSlack && line <= r[1]+touchSlack {
+// TouchesNew reports whether line (new-side numbering) is within scopeSlack of
+// a changed range: whether a new finding there is about this change.
+func (d Delta) TouchesNew(file string, line int) bool {
+	hs, ok := d[file]
+	if !ok {
+		return false
+	}
+	if len(hs) == 0 {
+		return true
+	}
+	for _, h := range hs {
+		end := h.NewStart + h.NewCount - 1
+		if h.NewCount == 0 {
+			end = h.NewStart + 1 // a deletion sits between NewStart and NewStart+1
+		}
+		if line >= h.NewStart-scopeSlack && line <= end+scopeSlack {
 			return true
 		}
 	}
 	return false
 }
 
-// Has reports whether the diff changed file at all.
-func (tl TouchedLines) Has(file string) bool {
-	_, ok := tl[file]
-	return ok
+// Reaches reports whether the change came within closeWindow lines of line
+// (old-side numbering) in file.
+func (d Delta) Reaches(file string, line int) bool {
+	hs, ok := d[file]
+	if !ok {
+		return false
+	}
+	if len(hs) == 0 {
+		return true
+	}
+	for _, h := range hs {
+		end := h.OldStart + h.OldCount - 1
+		if h.OldCount == 0 {
+			end = h.OldStart + 1 // an insertion sits between OldStart and OldStart+1
+		}
+		if line >= h.OldStart-closeWindow && line <= end+closeWindow {
+			return true
+		}
+	}
+	return false
 }
 
-// Files returns the changed files, sorted.
-func (tl TouchedLines) Files() []string {
-	files := make([]string, 0, len(tl))
-	for f := range tl {
-		files = append(files, f)
+// MapLine moves an old-side line number to where that line is now. A line the
+// change rewrote or deleted maps to the start of its hunk on the new side.
+func (d Delta) MapLine(file string, line int) int {
+	offset := 0
+	for _, h := range d[file] {
+		switch {
+		case h.OldCount > 0 && line >= h.OldStart && line < h.OldStart+h.OldCount:
+			return max(h.NewStart, 1)
+		case (h.OldCount > 0 && line >= h.OldStart+h.OldCount) || (h.OldCount == 0 && line > h.OldStart):
+			offset += h.NewCount - h.OldCount
+		default:
+			return line + offset
+		}
 	}
-	sort.Strings(files)
-	return files
+	return line + offset
 }

@@ -29,6 +29,7 @@ AI coding agents are powerful individually, but each has blind spots. Today you:
 | Need | Before | After |
 |------|--------|-------|
 | Multi-agent perspective | Copy-paste between terminals | `dootsabha council "question"` |
+| Code review that converges | Paste a diff, hand-write "do NOT edit", re-run until it stops finding nits | `dootsabha review --diff main`, then `--prior r1.json` |
 | Cross-agent review | Manual, tedious | `dootsabha review "question"` |
 | Iterative refinement | Read 3 outputs, merge mentally | `dootsabha refine "question"` |
 | Agent health check | `which claude && claude --version` | `dootsabha status` |
@@ -51,8 +52,15 @@ You need at least one of these AI CLI tools installed:
 
 > **Note:** `grok` is xAI's Grok CLI. It is **opt-in** — it is not part of any
 > default council. Select it explicitly with `--agent grok`, `--agents claude,codex,grok`,
-> or `--chair grok`. dootsabha runs it read-only and with an isolated `$HOME`, so it
-> does not inherit your Claude Code skills, hooks, or MCP servers.
+> or `--chair grok`. dootsabha runs it in grok's read-only sandbox and with an isolated
+> `$HOME`, so it does not inherit your Claude Code skills, hooks, or MCP servers. That
+> sandbox still allows writes under `/tmp`, `/var/tmp` and the macOS temp dirs, so a
+> checkout there is writable; dootsabha warns when you run grok from one.
+
+> **Which agents can write:** under `consult`, `council`, `refine` and `review <prompt>`,
+> codex, claude and agy run with full permissions in your directory, and grok as above.
+> Under `review --diff`, codex, claude and grok run read-only, and dootsabha checks the
+> working tree before and after every review.
 
 Verify they're on your PATH:
 
@@ -107,6 +115,11 @@ dootsabha consult "What is a goroutine?" --agent claude
 # Run a full council — 3 agents deliberate
 dootsabha council "What's the best error handling pattern in Go?"
 
+# Review your change read-only; dootsabha computes SHIP / FIX
+dootsabha review --diff main --json > ~/r1.json
+# ...fix, then re-check only the fix against what is still open
+dootsabha review --diff main --prior ~/r1.json --json > ~/r2.json
+
 # One agent writes, another reviews
 dootsabha review "Write a retry function with exponential backoff"
 
@@ -150,6 +163,27 @@ dootsabha council "question" --rounds 2
 ```
 
 Aliases: `sabha`, `सभा`
+
+### `review --diff` — Read-only code review that converges
+
+Independent reviewers check a change without being able to write, answer in one
+fixed schema, and dootsabha computes the verdict: `FIX` if a finding at or above
+`--fail-on` (default `P1`) is open, `INCOMPLETE` if a reviewer failed, else `SHIP`.
+Round 2 onwards, `--prior` sends reviewers only the fix and the findings still
+open. A fix counts as closed only when it changed code within 10 lines of the finding, a new finding
+blocks only on a line the fix touched, and `--max-rounds` (default 5) stops the
+loop before any agent is called.
+
+```bash
+dootsabha review --diff main --reviewers codex,grok --brief brief.md --json > ~/r1.json
+dootsabha review --diff main --prior ~/r1.json --json > ~/r2.json   # after fixing
+dootsabha review --diff main --prior ~/r2.json --dismiss f3="by design" --json > ~/r3.json
+jq -r .data.verdict ~/r3.json   # SHIP | FIX | INCOMPLETE
+```
+
+`--diff` takes what `git diff` takes: a revision (the working tree, untracked files
+included) or `A..B` / `A...B`. Keep result and brief files outside the working tree.
+Fields, statuses and exit codes: [skill/references/review-diff.md](skill/references/review-diff.md).
 
 ### `review` — Author + reviewer pipeline
 
@@ -359,7 +393,9 @@ dootsabha council "question" --quiet
 | 6 | Config error | Config file missing, unreadable, or invalid |
 | 3 | Provider error | Agent CLI not found or crashed |
 | 4 | Timeout | Agent exceeded deadline |
-| 5 | Partial result | Some agents failed, result still useful |
+| 5 | Partial result | Some agents failed, result still useful; or a `review --diff` reviewer changed the working tree |
+
+`review --diff` exits 0 for a completed review whatever its verdict, and 2 at the round cap.
 
 
 
