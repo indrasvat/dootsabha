@@ -271,21 +271,24 @@ func runDiffReview(cmd *cobra.Command, args []string, o diffReview) error {
 		if err != nil {
 			return usage("%s", err)
 		}
-		rc, cleanup, err := repo.CheckoutForReview(ctx, dir, spec.To)
+		// Named and registered for removal before it exists, so a signal at
+		// any point of the checkout leaves nothing behind.
+		path := filepath.Join(dir, fmt.Sprintf("review-%d-%d", os.Getpid(), time.Now().UnixNano()))
+		defer onSignal(func() { _ = os.RemoveAll(path) })() // a signal skips defers
+		rc, err := repo.CheckoutForReview(ctx, path, spec.To)
 		if err != nil {
 			return usage("%s", err)
 		}
-		defer onSignal(cleanup)() // a signal skips defers
 		where = rc
 		// The caller may keep editing, so a change to its files or index is
 		// reported, not failed: only the caller can tell their own edits from
-		// a reviewer's. Compared in a scratch object store, so comparing
-		// writes nothing to the caller's repository.
-		scratch, err := os.MkdirTemp(dir, "scratch-")
-		if err != nil {
+		// a reviewer's. Compared in a scratch object store inside the review
+		// checkout's .git, so comparing writes nothing to the caller's
+		// repository and is removed with the checkout.
+		scratch := filepath.Join(path, ".git", "dootsabha-scratch")
+		if err := os.MkdirAll(scratch, 0o700); err != nil {
 			return usage("%s", err)
 		}
-		defer onSignal(func() { _ = os.RemoveAll(scratch) })()
 		if caller, err = repo.Scratch(ctx, scratch); err != nil {
 			return usage("%s", err)
 		}
@@ -364,11 +367,11 @@ func runDiffReview(cmd *cobra.Command, args []string, o diffReview) error {
 	diffFrom, deltaMode := spec.From, false
 	doc.Meta.Scope, doc.Meta.ScopeReason = scopeFull, "round 1 reviews the whole change"
 	var baseline *string // the prior baseline, on this round's start
+	var why string       // set when a moved start makes the round show the whole change
 	if prior != nil {
 		ps := prior.Meta.Snapshot
 		doc.Meta.PriorSnapshot = &ps
 		baseline = prior.Meta.Baseline
-		var why string
 		if baseline != nil && moved {
 			if baseline, why, err = replayBaseline(ctx, repo, prior, spec, snapshot, upstream); err != nil {
 				return usage("%s", err)
@@ -642,8 +645,11 @@ func runDiffReview(cmd *cobra.Command, args []string, o diffReview) error {
 	switch {
 	case !reviewerFailed:
 		doc.Meta.Baseline, doc.Meta.BaselineReviewers = &snapshot, reviewers
-	case baseline != nil:
+	case baseline != nil && why == "":
 		doc.Meta.Baseline, doc.Meta.BaselineReviewers = baseline, prior.Meta.BaselineReviewers
+		// A replayed baseline whose new start touched the change's files was
+		// never covered there: an incomplete round carries none, so the next
+		// round reviews the whole change again rather than an empty delta.
 	}
 	doc.Data.Reviewers = entries
 	for i, e := range entries {

@@ -225,7 +225,7 @@ func TestCheckoutForReviewReadsTheEndAndNeverTouchesTheRepo(t *testing.T) {
 	before, _ := repo.GitState(ctx)
 	refs := gitT(t, dir, "for-each-ref")
 
-	rc, cleanup, err := repo.CheckoutForReview(ctx, t.TempDir(), end)
+	rc, cleanup, err := checkoutT(t, repo, end)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -270,13 +270,34 @@ func TestCheckoutForReviewBorrowsObjectsFromEnvironmentAlternates(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	rc, cleanup, err := repo.CheckoutForReview(ctx, t.TempDir(), end)
+	rc, cleanup, err := checkoutT(t, repo, end)
 	if err != nil {
 		t.Fatalf("CheckoutForReview of an object reached only through the environment: %v", err)
 	}
 	defer cleanup()
 	if _, err := os.Stat(filepath.Join(rc.Root, "bank.go")); err != nil {
 		t.Errorf("the review checkout is missing the commit's files: %v", err)
+	}
+}
+
+func TestScratchReadsARepositoryWhosePathHoldsTheListSeparator(t *testing.T) {
+	ctx := context.Background()
+	isolateGitEnv(t)
+	dir := filepath.Join(t.TempDir(), "client"+string(os.PathListSeparator)+"archive")
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	gitT(t, dir, "init", "-q", "-b", "main")
+	writeT(t, dir, "bank.go", "package bank\n")
+	gitT(t, dir, "add", "bank.go")
+	gitT(t, dir, "commit", "-qm", "base")
+	repo, _ := OpenRepo(ctx, dir)
+	scratch, err := repo.Scratch(ctx, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := scratch.Snapshot(ctx); err != nil {
+		t.Errorf("snapshot through a scratch store of %s: %v", dir, err)
 	}
 }
 
@@ -294,7 +315,7 @@ func TestCheckoutForReviewIgnoresTheCallersSparseCheckout(t *testing.T) {
 	gitT(t, dir, "sparse-checkout", "set", "keep")
 	repo, _ := OpenRepo(ctx, dir)
 
-	wt, cleanup, err := repo.CheckoutForReview(ctx, t.TempDir(), "HEAD")
+	wt, cleanup, err := checkoutT(t, repo, "HEAD")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -354,6 +375,14 @@ func TestDiffsSeeASubmoduleBumpWhateverTheConfig(t *testing.T) {
 // isolateGitEnv unsets every GIT_* variable for the test. Run from a git hook
 // (lefthook's pre-push), git exports GIT_DIR and friends, and a fixture's
 // `git init` and `commit` would act on the outer repository instead.
+// checkoutT makes a review checkout in a fresh temp path, with its cleanup.
+func checkoutT(t *testing.T, repo *Repo, commit string) (*Repo, func(), error) {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "review")
+	rc, err := repo.CheckoutForReview(context.Background(), path, commit)
+	return rc, func() { _ = os.RemoveAll(path) }, err
+}
+
 func isolateGitEnv(t *testing.T) {
 	t.Helper()
 	for _, kv := range os.Environ() {

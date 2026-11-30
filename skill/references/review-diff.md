@@ -126,7 +126,7 @@ in a throwaway repository under your cache directory
 temp dir, where grok's sandbox can write) that borrows your objects read-only
 (git alternates), and deleted afterwards, a signal included. No ref, index, config
 or worktree registration is written to your repository (only, after a rebase,
-the unreferenced objects of the replayed baseline, which `git gc` prunes), and
+unreferenced objects from replaying the reviewed change, which `git gc` prunes), and
 its local config, hooks, filters and sparse patterns don't apply there; LFS
 files stay pointers, and submodules and ignored files are absent. Your files and
 index may change meanwhile: `meta.checkout_changed` lists what did, so you can

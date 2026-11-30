@@ -391,6 +391,17 @@ mkdir -p "$W/sha256" && cd "$W/sha256" && git init -q --object-format=sha256 -b 
 echo a > a.txt && git add a.txt && g commit -qm a && echo b >> a.txt && g commit -qam b
 run sha256 --diff HEAD~1..HEAD --reviewers codex
 check "a range in a SHA-256 repository is reviewed" '[ "$(rc sha256)" = 0 ]'
+# Round-3 review findings on #50, each pinned.
+fixture retryfull
+git checkout -q -b topic && g commit -qam "the change"
+run rf1 --diff main..HEAD --reviewers codex,grok
+cp "$OUT/rf1.json" "$W/rf1.json"
+git checkout -q main && printf '\n// upstream tail\nfunc Helper() {}\n' >> bank.go && g commit -qam tail && git checkout -q topic && g rebase -q main
+MOCK_GROK_FAIL=1 run rf2 --diff main..HEAD --prior "$W/rf1.json"
+cp "$OUT/rf2.json" "$W/rf2.json"
+MOCK_REVIEW_LOG="$W/log-rf3" run rf3 --diff main..HEAD --prior "$W/rf2.json"
+check "after an incomplete full round on a rebase, the retry reviews the whole change again, not an empty delta" \
+  '[ "$(rc rf2)" = 5 ] && [ "$(q rf2 .meta.scope)" = full ] && [ -e "$W/log-rf3/codex.1.prompt" ] && [ "$(q rf3 .meta.scope)" = full ]'
 
 fixture failed
 python3 -c 'print("\n".join("line %d" % i for i in range(40000)))' > big.txt

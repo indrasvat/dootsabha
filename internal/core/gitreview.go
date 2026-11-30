@@ -442,8 +442,8 @@ func parseNameStatus(out string) []FileChange {
 	return cs
 }
 
-// CheckoutForReview checks commit out in a new, throwaway repository under dir
-// and returns it with a cleanup that deletes it. Reviewers of a range read
+// CheckoutForReview checks commit out in a new, throwaway repository at path,
+// which must not exist yet; the caller deletes it. Reviewers of a range read
 // files there, so the caller's checkout (another branch, untracked files,
 // edits made while the review runs) never has to match the range's end.
 //
@@ -453,31 +453,29 @@ func parseNameStatus(out string) []FileChange {
 // this repository's local config, hooks, filters or sparse patterns apply
 // there. dir must be outside temp directories, where grok's read-only sandbox
 // can still write.
-func (r *Repo) CheckoutForReview(ctx context.Context, dir, commit string) (*Repo, func(), error) {
+func (r *Repo) CheckoutForReview(ctx context.Context, path, commit string) (*Repo, error) {
 	// Resolved here: in the new repository a name like HEAD means its own.
 	commit, err := r.commit(ctx, commit)
 	if err != nil {
-		return nil, nil, fmt.Errorf("review checkout: %w", err)
+		return nil, fmt.Errorf("review checkout: %w", err)
 	}
 	stores, err := r.objectStores(ctx)
 	if err != nil {
-		return nil, nil, fmt.Errorf("review checkout: %w", err)
+		return nil, fmt.Errorf("review checkout: %w", err)
 	}
 	format, err := r.git(ctx, nil, "rev-parse", "--show-object-format")
 	if err != nil {
-		return nil, nil, fmt.Errorf("review checkout: %w", err)
+		return nil, fmt.Errorf("review checkout: %w", err)
 	}
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return nil, nil, fmt.Errorf("review checkout: %w", err)
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return nil, fmt.Errorf("review checkout: %w", err)
 	}
-	path, err := os.MkdirTemp(dir, "review-")
-	if err != nil {
-		return nil, nil, fmt.Errorf("review checkout: %w", err)
+	if err := os.Mkdir(path, 0o700); err != nil { // never an existing directory
+		return nil, fmt.Errorf("review checkout: %w", err)
 	}
-	cleanup := func() { _ = os.RemoveAll(path) }
-	fail := func(err error) (*Repo, func(), error) {
-		cleanup()
-		return nil, nil, fmt.Errorf("review checkout: %w", err)
+	fail := func(err error) (*Repo, error) {
+		_ = os.RemoveAll(path)
+		return nil, fmt.Errorf("review checkout: %w", err)
 	}
 	rc := &Repo{Root: path, isolated: true}
 	// --template= copies no hooks from a template directory; the object format
@@ -493,7 +491,7 @@ func (r *Repo) CheckoutForReview(ctx context.Context, dir, commit string) (*Repo
 	if _, err := rc.git(ctx, []string{"GIT_LFS_SKIP_SMUDGE=1"}, "checkout", "--quiet", "--detach", commit); err != nil {
 		return fail(err)
 	}
-	return rc, cleanup, nil
+	return rc, nil
 }
 
 // objectStores lists where this repository's objects live: its object
@@ -521,7 +519,15 @@ func (r *Repo) Scratch(ctx context.Context, dir string) (*Repo, error) {
 	if err != nil {
 		return nil, err
 	}
-	env := []string{"GIT_OBJECT_DIRECTORY=" + dir, "GIT_ALTERNATE_OBJECT_DIRECTORIES=" + strings.Join(stores, string(os.PathListSeparator))}
+	// An entry holding the list separator or a quote is C-quoted, as git reads it.
+	quoted := make([]string, len(stores))
+	for i, s := range stores {
+		quoted[i] = s
+		if strings.ContainsAny(s, string(os.PathListSeparator)+`"`) {
+			quoted[i] = strconv.Quote(s)
+		}
+	}
+	env := []string{"GIT_OBJECT_DIRECTORY=" + dir, "GIT_ALTERNATE_OBJECT_DIRECTORIES=" + strings.Join(quoted, string(os.PathListSeparator))}
 	return &Repo{Root: r.Root, isolated: r.isolated, env: env}, nil
 }
 
@@ -535,7 +541,7 @@ func (r *Repo) Index(ctx context.Context) (map[string]string, error) {
 	entries := map[string]string{}
 	for e := range strings.SplitSeq(out, "\x00") {
 		if meta, path, ok := strings.Cut(e, "\t"); ok {
-			entries[path] = meta
+			entries[path] += meta + "\n" // every stage of a conflicted path
 		}
 	}
 	return entries, nil
