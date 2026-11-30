@@ -8,8 +8,8 @@ Contents: [Flags](#flags) · [The JSON document](#the-json-document) ·
 
 | Flag | Alias | Default | Meaning |
 |---|---|---|---|
-| `--diff <rev\|A..B\|A...B>` | `--antar` | — | The change. A revision compares the working tree (untracked, non-ignored files included); `A..B` and `A...B` compare commits, as in `git diff`, and need `B` checked out with no other changes. |
-| `--prior <file>` | `--purva` | — | The previous round's `--json` result. Re-checks only the fix since then. |
+| `--diff <rev\|A..B\|A...B>` | `--antar` | — | The change. A revision compares the working tree (untracked, non-ignored files included); `A..B` and `A...B` compare commits, as in `git diff`, and need `B` checked out with no other changes (untracked files count; the refusal names the paths that differ). |
+| `--prior <file>` | `--purva` | — | The previous round's `--json` result. Re-checks only the fix since then. `--diff` keeps its start; its end may move on to a commit that contains what that round reviewed (`A..B`, then `A..C` once fix `C` is committed on `B`, or the working tree on top of it). |
 | `--reviewers a,b` | `--sameekshak` | `codex,grok` (round 2+: the prior round's) | Any of `claude`, `codex`, `agy`, `grok`, each once. |
 | `--brief <file>` | `--saar` | — (round 2+: the prior round's) | What the change is for and where to look. |
 | `--fail-on P0\|P1\|P2` | `--seema` | `P1` (round 2+: the prior round's) | The lowest severity that blocks. |
@@ -142,7 +142,7 @@ says which budget a timeout hit. `stage: "tree_check"` reports a changed tree.
 | 5 | a reviewer failed or gave no usable answer, or the tree changed; the rest of the findings are there |
 | 4 | a reviewer timed out (outranks 3 and 5) |
 | 3 | no reviewer gave a usable answer (outranks 5, even when the tree also changed: check `meta.tree_changed`) |
-| 2 | bad flags or range; a range whose end is not checked out cleanly; empty diff; diff over the cap; `--prior` from another `--diff`, with a moved base, refused, unreadable or pruned; a review file or stdout inside the working tree; the round cap (`meta.stopped: "round_cap"`, no agent called) |
+| 2 | bad flags or range; a range whose end is not checked out cleanly; empty diff; diff over the cap; `--prior` with a moved base or from a `--diff` that does not contain what it reviewed, refused, unreadable or pruned; a review file or stdout inside the working tree; the round cap (`meta.stopped: "round_cap"`, no agent called) |
 | 6 | config error |
 
 Every exit, including 2, writes one JSON document under `--json`.

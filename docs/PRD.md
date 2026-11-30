@@ -552,7 +552,8 @@ reviewers, fail-on, max-rounds and the brief from `--prior` unless given.
 
 **Pipeline:**
 1. Validate everything that needs no agent: flags, `--prior` (schema, same
-   `--diff`, snapshot still present), dismissals, the round cap, review files
+   `--diff` start, and a respelt range must hold a commit whose tree it reviewed;
+   snapshot still present), dismissals, the round cap, review files
    outside the working tree, the diff size (256 KiB cap).
 2. Snapshot the working tree as a tree object in a throwaway index.
 3. Round 1 diffs `--diff`'s base against the snapshot; round 2+ diffs the prior
@@ -569,7 +570,8 @@ reviewers, fail-on, max-rounds and the brief from `--prior` unless given.
 - [x] FR-REV-08: a reviewer that writes yields `tree_changed: true` and exit 5
 - [x] FR-REV-09: no reviewer's argv contains the diff or prompt
 - [x] FR-REV-10: a close needs the fix to reach within 10 lines of the finding; an unmentioned finding stays `still_open`
-- [x] FR-REV-14: a round a reviewer missed does not advance the baseline; a moved base, a refused prior or a range not checked out exits 2
+- [x] FR-REV-14: a round a reviewer missed does not advance the baseline; a moved base, a refused prior or a range not checked out exits 2, and the last names the paths that differ
+- [x] FR-REV-16: a round may move a range's end to a commit that contains what the prior round reviewed (`A..B`, then `A..C`); it reviews only `B..C` (issue #47)
 - [x] FR-REV-15: the tree check covers `.git` (this checkout's HEAD and index; config, hooks, info); dootsabha's git runs with hooks off; agy runs in an empty scratch directory
 - [x] FR-REV-11: round 2+ new findings off the fix's lines are `out_of_scope` and never block
 - [x] FR-REV-12: a round past `--max-rounds` exits 2 with `meta.stopped: "round_cap"` and calls no agent

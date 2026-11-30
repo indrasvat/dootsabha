@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -176,9 +177,6 @@ func runDiffReview(cmd *cobra.Command, args []string, o diffReview) error {
 		if prior, err = readPrior(o.prior); err != nil {
 			return usage("--prior %s: %s", o.prior, err)
 		}
-		if prior.Meta.Base != o.diff {
-			return usage("--prior %s reviewed --diff %q, not %q; a round must keep the same --diff", o.prior, prior.Meta.Base, o.diff)
-		}
 	}
 	reviewers, failOn, maxRounds := resolveRoundSettings(cmd, o, prior)
 	doc.Meta.FailOn, doc.Meta.MaxRounds, doc.Meta.Reviewers = failOn, maxRounds, reviewers
@@ -236,6 +234,30 @@ func runDiffReview(cmd *cobra.Command, args []string, o diffReview) error {
 		return usage("--diff %s now starts at %s, but --prior %s reviewed from %s: the base moved, so the delta would hide "+
 			"changes no reviewer saw; start again at round 1", o.diff, short(spec.From), o.prior, short(prior.Meta.From))
 	}
+	if prior != nil {
+		for _, sha := range []*string{&prior.Meta.Snapshot, prior.Meta.Baseline} {
+			if sha == nil {
+				continue
+			}
+			if !objectID.MatchString(*sha) || !repo.IsTree(ctx, *sha) {
+				return usage("--prior %s: snapshot %q is not a tree in this repository (pruned, or another clone); start again at round 1", o.prior, *sha)
+			}
+		}
+		// The start is checked above; the end may move past what the prior
+		// round reviewed. Two working-tree rounds from one start are one review.
+		bothWorkingTree := spec.To == "" && !strings.Contains(prior.Meta.Base, "..")
+		if prior.Meta.Base != o.diff && !bothWorkingTree {
+			end := cmp.Or(spec.To, "HEAD") // a working-tree diff ends at HEAD
+			if in, err := repo.RangeHasTree(ctx, spec.From, end, prior.Meta.Snapshot); err != nil {
+				return usage("--prior %s: %s", o.prior, err)
+			} else if !in {
+				return usage("--prior %s reviewed --diff %q, and no commit in --diff %q has the tree it reviewed (%s), so this is "+
+					"not the same change moved on; end --diff at a commit that contains what that round reviewed (a round "+
+					"on uncommitted work can be followed only by the working tree), or start again at round 1",
+					o.prior, prior.Meta.Base, o.diff, short(prior.Meta.Snapshot))
+			}
+		}
+	}
 	stateBefore, err := repo.GitState(ctx)
 	if err != nil {
 		return usage("read the repository's state: %s", err)
@@ -252,8 +274,13 @@ func runDiffReview(cmd *cobra.Command, args []string, o diffReview) error {
 			return usage("%s", err)
 		}
 		if snapshot != treeBefore {
-			return usage("--diff %s reviews commits, but the working tree is not %s; check out %s with no other changes, "+
-				"or review the working tree with --diff <base>", o.diff, short(spec.To), short(spec.To))
+			changes, err := repo.ChangedPaths(ctx, snapshot, treeBefore)
+			if err != nil {
+				return usage("%s", err)
+			}
+			return usage("--diff %s reviews commits, but the working tree is not %s: %s. Reviewers read the checkout, so "+
+				"check out %s with no other changes (untracked files count; gitignore them or move them out), "+
+				"or review the working tree with --diff <base>", o.diff, short(spec.To), describeChanges(changes), short(spec.To))
 		}
 	}
 	doc.Meta.Snapshot = snapshot
@@ -263,14 +290,6 @@ func runDiffReview(cmd *cobra.Command, args []string, o diffReview) error {
 	// what that reviewer did not see is reviewed again, not skipped.
 	diffFrom, deltaMode := spec.From, false
 	if prior != nil {
-		for _, sha := range []*string{&prior.Meta.Snapshot, prior.Meta.Baseline} {
-			if sha == nil {
-				continue
-			}
-			if !objectID.MatchString(*sha) || !repo.IsTree(ctx, *sha) {
-				return usage("--prior %s: snapshot %q is not a tree in this repository (pruned, or another clone); start again at round 1", o.prior, *sha)
-			}
-		}
 		ps := prior.Meta.Snapshot
 		doc.Meta.PriorSnapshot = &ps
 		// The baseline is coverage only for the reviewers who gave it: one
@@ -708,6 +727,27 @@ func short(sha string) string {
 		return sha[:10]
 	}
 	return sha
+}
+
+// describeChanges names how the checkout differs from a commit, the first few
+// paths quoted: `"scratch/qa.log" (not in the commit), "main.go" (modified)`.
+// Quoting keeps a name's control bytes off the terminal and its commas from
+// reading as separators.
+func describeChanges(cs []core.FileChange) string {
+	const shown = 5
+	how := map[string]string{"A": "not in the commit", "D": "missing", "M": "modified", "T": "type changed"}
+	var parts []string
+	for _, c := range cs[:min(len(cs), shown)] {
+		h := how[c.Status]
+		if h == "" {
+			h = c.Status
+		}
+		parts = append(parts, fmt.Sprintf("%q (%s)", c.Path, h))
+	}
+	if len(cs) > shown {
+		parts = append(parts, fmt.Sprintf("and %d more", len(cs)-shown))
+	}
+	return strings.Join(parts, ", ")
 }
 
 // renderDiffReview writes the human view: the verdict, then each finding.

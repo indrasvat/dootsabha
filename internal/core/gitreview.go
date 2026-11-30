@@ -342,6 +342,39 @@ func digestPath(b *strings.Builder, path string, depth int) error {
 	return nil
 }
 
+// RangeHasTree reports whether tree is the tree of a commit reachable from to
+// but not from from: whether a change already reviewed as that tree is now
+// history inside the range.
+func (r *Repo) RangeHasTree(ctx context.Context, from, to, tree string) (bool, error) {
+	// Each commit prints as "commit <sha>" then its tree; a tree never
+	// equals a commit's sha, so the header lines cannot match.
+	out, err := r.git(ctx, nil, "rev-list", "--format=%T", "--end-of-options", from+".."+to, "--")
+	if err != nil {
+		return false, err
+	}
+	return slices.Contains(strings.Fields(out), tree), nil
+}
+
+// FileChange is one path that differs between two trees.
+type FileChange struct {
+	Status string // git's letter: A added, D deleted, M modified, T type changed
+	Path   string
+}
+
+// ChangedPaths lists the paths that differ between two tree-ish.
+func (r *Repo) ChangedPaths(ctx context.Context, from, to string) ([]FileChange, error) {
+	out, err := r.git(ctx, nil, "diff", "--no-renames", "--name-status", "-z", from, to, "--")
+	if err != nil {
+		return nil, err
+	}
+	f := strings.Split(strings.TrimSuffix(out, "\x00"), "\x00")
+	var cs []FileChange
+	for i := 0; i+1 < len(f); i += 2 {
+		cs = append(cs, FileChange{Status: f[i], Path: f[i+1]})
+	}
+	return cs, nil
+}
+
 // TreeOf returns the tree of a commit.
 func (r *Repo) TreeOf(ctx context.Context, commit string) (string, error) {
 	out, err := r.git(ctx, nil, "rev-parse", "--verify", "--end-of-options", commit+"^{tree}")

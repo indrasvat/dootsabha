@@ -146,7 +146,7 @@ check "diff over the cap: message states the size" 'grep -Eq "the diff is [0-9]+
 # Usage errors that protect the loop.
 fixture usage
 run lineage --diff HEAD --prior "$W/r1.json"
-check "--prior from another --diff: exit 2" '[ "$(rc lineage)" = 2 ]'
+check "--prior from another repository: exit 2, the base moved" '[ "$(rc lineage)" = 2 ] && grep -q "the base moved" "$OUT/lineage.err"'
 git stash -q
 run empty --diff main --reviewers codex
 git stash pop -q
@@ -195,6 +195,48 @@ check "a range whose end is not checked out: exit 2" '[ "$(rc range-mismatch)" =
 git checkout -q topic
 run range-ok --diff main...topic --reviewers codex
 check "a range whose end is checked out, clean: exit 0" '[ "$(rc range-ok)" = 0 ]'
+
+# A range follows a fix commit (issue #47): round 1 on main..B, the fix lands as
+# C on B, round 2 on main..C sees only B..C.
+B=$(git rev-parse HEAD)
+MOCK_CODEX_REVIEW=$(answer "$P0") run range-r1 --diff "main..$B" --reviewers codex
+cp "$OUT/range-r1.json" "$W/range-r1.json"
+printf 'package bank\n\nfunc Transfer(from, to *Account, amt int) error {\n\tif err := from.Withdraw(amt); err != nil {\n\t\treturn err\n\t}\n\tto.Balance += amt\n\treturn nil\n}\n' > bank.go
+git -c user.name=t -c user.email=t@t commit -qam "the fix"
+C=$(git rev-parse HEAD)
+MOCK_REVIEW_LOG="$W/log-range" MOCK_CODEX_REVIEW=$(answer "" '{"id":"f1","status":"closed","evidence":"returns the error"}') \
+  run range-r2 --diff "main..$C" --prior "$W/range-r1.json"
+check "a range whose end moved to a descendant: exit 0, round 2, f1 closed" \
+  '[ "$(rc range-r2)" = 0 ] && [ "$(q range-r2 .meta.round)" = 2 ] && [ "$(q range-r2 .data.findings[0].status)" = closed ]'
+check "that round reviews only the fix commit, from the prior round's snapshot" \
+  '[ "$(q range-r2 .meta.prior_snapshot)" = "$(q range-r1 .meta.snapshot)" ] && grep -q "err != nil" "$W/log-range/codex.1.prompt" && ! grep -q "Ledger records transfers" "$W/log-range/codex.1.prompt"'
+cp "$OUT/range-r2.json" "$W/range-r2.json"
+run range-wt --diff main --prior "$W/range-r2.json"
+check "the working tree can follow a range once it holds that commit: exit 0, round 3" \
+  '[ "$(rc range-wt)" = 0 ] && [ "$(q range-wt .meta.round)" = 3 ]'
+git checkout -q -b elsewhere main && git -c user.name=t -c user.email=t@t commit -q --allow-empty -m "unrelated"
+D=$(git rev-parse HEAD)
+run range-unrelated --diff "main..$D" --prior "$W/range-r1.json"
+check "a range that does not contain the reviewed commit: exit 2, says why" \
+  '[ "$(rc range-unrelated)" = 2 ] && grep -q "not the same change moved on" "$OUT/range-unrelated.err"'
+git checkout -q topic && echo qa > scratch.log && echo qa > "$(printf 'x\033]0;T\007.log')"
+run range-dirty --diff "main..$C" --reviewers codex
+check "a range refused for a dirty checkout names the untracked path" \
+  '[ "$(rc range-dirty)" = 2 ] && grep -qF "\"scratch.log\" (not in the commit)" "$OUT/range-dirty.err"'
+check "a path's control bytes are quoted, never written to the terminal" \
+  'grep -qF "x\x1b]0;T\a.log" "$OUT/range-dirty.err" && ! grep -q "$(printf "\033")" "$OUT/range-dirty.err"'
+rm scratch.log x*.log
+printf 'more\n' >> ledger.go
+run wt-r1 --diff main --reviewers codex
+cp "$OUT/wt-r1.json" "$W/wt-r1.json"
+run wt-r2 --diff "$(git rev-parse main)" --prior "$W/wt-r1.json"
+check "the working tree's base respelt, change uncommitted: exit 0, round 2" \
+  '[ "$(rc wt-r2)" = 0 ] && [ "$(q wt-r2 .meta.round)" = 2 ]'
+git checkout -q -- ledger.go
+jq '.meta.snapshot = "0000000000000000000000000000000000000000"' "$W/range-r1.json" > "$W/pruned.json"
+run range-pruned --diff "main..$C" --prior "$W/pruned.json"
+check "a respelt range on a pruned prior says pruned, not \"not the same change\"" \
+  '[ "$(rc range-pruned)" = 2 ] && grep -q "pruned, or another clone" "$OUT/range-pruned.err"'
 
 fixture failed
 python3 -c 'print("\n".join("line %d" % i for i in range(40000)))' > big.txt
