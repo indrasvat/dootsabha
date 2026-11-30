@@ -524,7 +524,7 @@ func (r *Repo) Scratch(ctx context.Context, dir string) (*Repo, error) {
 	for i, s := range stores {
 		quoted[i] = s
 		if strings.ContainsAny(s, string(os.PathListSeparator)+`"`) {
-			quoted[i] = strconv.Quote(s)
+			quoted[i] = cQuote(s)
 		}
 	}
 	env := []string{"GIT_OBJECT_DIRECTORY=" + dir, "GIT_ALTERNATE_OBJECT_DIRECTORIES=" + strings.Join(quoted, string(os.PathListSeparator))}
@@ -545,6 +545,26 @@ func (r *Repo) Index(ctx context.Context) (map[string]string, error) {
 		}
 	}
 	return entries, nil
+}
+
+// cQuote quotes s the way git reads a quoted path: backslash before a quote
+// or backslash, and control bytes as octal escapes.
+func cQuote(s string) string {
+	var b strings.Builder
+	b.WriteByte('"')
+	for i := range len(s) {
+		switch c := s[i]; {
+		case c == '"' || c == '\\':
+			b.WriteByte('\\')
+			b.WriteByte(c)
+		case c < 0x20 || c == 0x7f:
+			fmt.Fprintf(&b, "\\%03o", c)
+		default:
+			b.WriteByte(c)
+		}
+	}
+	b.WriteByte('"')
+	return b.String()
 }
 
 // PointerState digests what of this checkout's .git a reviewer must never

@@ -283,7 +283,7 @@ func TestCheckoutForReviewBorrowsObjectsFromEnvironmentAlternates(t *testing.T) 
 func TestScratchReadsARepositoryWhosePathHoldsTheListSeparator(t *testing.T) {
 	ctx := context.Background()
 	isolateGitEnv(t)
-	dir := filepath.Join(t.TempDir(), "client"+string(os.PathListSeparator)+"archive")
+	dir := filepath.Join(t.TempDir(), "client"+string(os.PathListSeparator)+`"archive`)
 	if err := os.Mkdir(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}

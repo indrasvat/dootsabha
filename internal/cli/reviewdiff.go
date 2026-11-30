@@ -274,8 +274,13 @@ func runDiffReview(cmd *cobra.Command, args []string, o diffReview) error {
 		// Named and registered for removal before it exists, so a signal at
 		// any point of the checkout leaves nothing behind.
 		path := filepath.Join(dir, fmt.Sprintf("review-%d-%d", os.Getpid(), time.Now().UnixNano()))
-		defer onSignal(func() { _ = os.RemoveAll(path) })() // a signal skips defers
+		// Creation and removal never overlap: a signal mid-checkout waits for
+		// it, then removes it, and nothing below recreates a removed path.
+		var setup sync.Mutex
+		defer onSignal(func() { setup.Lock(); _ = os.RemoveAll(path); setup.Unlock() })() // a signal skips defers
+		setup.Lock()
 		rc, err := repo.CheckoutForReview(ctx, path, spec.To)
+		setup.Unlock()
 		if err != nil {
 			return usage("%s", err)
 		}
@@ -286,7 +291,7 @@ func runDiffReview(cmd *cobra.Command, args []string, o diffReview) error {
 		// checkout's .git, so comparing writes nothing to the caller's
 		// repository and is removed with the checkout.
 		scratch := filepath.Join(path, ".git", "dootsabha-scratch")
-		if err := os.MkdirAll(scratch, 0o700); err != nil {
+		if err := os.Mkdir(scratch, 0o700); err != nil { // never recreates a removed checkout
 			return usage("%s", err)
 		}
 		if caller, err = repo.Scratch(ctx, scratch); err != nil {
