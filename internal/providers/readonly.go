@@ -3,9 +3,29 @@ package providers
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
+
+	"github.com/indrasvat/dootsabha/internal/core"
 )
+
+// inReviewDir runs a review in opts.Dir when it is set: the checkout the
+// reviewer reads. A relative binary such as ./tools/codex-wrapper is resolved
+// from the caller's directory first, or it would not be found from there.
+func inReviewDir(binary string, opts InvokeOptions, runOpts []core.RunOption) (string, []core.RunOption, error) {
+	if opts.Dir == "" {
+		return binary, runOpts, nil
+	}
+	if strings.ContainsRune(binary, filepath.Separator) && !filepath.IsAbs(binary) {
+		abs, err := filepath.Abs(binary)
+		if err != nil {
+			return "", nil, fmt.Errorf("resolve %s: %w", binary, err)
+		}
+		binary = abs
+	}
+	return binary, append(runOpts, core.WithDir(opts.Dir)), nil
+}
 
 // Helpers for review mode (InvokeOptions.ReadOnly). Each provider's own Invoke
 // says how it maps that onto its CLI; all four were verified live against

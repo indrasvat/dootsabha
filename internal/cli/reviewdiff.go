@@ -32,6 +32,11 @@ const (
 	defaultMaxRounds     = 5
 )
 
+const (
+	scopeFull  = "full"
+	scopeDelta = "delta"
+)
+
 // diffReview holds `review --diff` flags as given.
 type diffReview struct {
 	diff, prior, brief, failOn, reviewers, model string
@@ -60,15 +65,19 @@ type reviewDiffMeta struct {
 	PriorSnapshot *string `json:"prior_snapshot"`
 	Baseline      *string `json:"baseline"` // snapshot of the last round every reviewer completed
 	// BaselineReviewers gave that coverage; a reviewer not among them gets a full review.
-	BaselineReviewers []string          `json:"baseline_reviewers"`
-	LastID            int               `json:"last_id"` // highest finding number ever assigned in this loop
-	DiffBytes         int               `json:"diff_bytes"`
-	FailOn            string            `json:"fail_on"`
-	TreeChanged       bool              `json:"tree_changed"`
-	Stopped           *string           `json:"stopped"`
-	DurationMs        int64             `json:"duration_ms"`
-	Reviewers         []string          `json:"reviewers"`
-	Providers         map[string]string `json:"providers"`
+	BaselineReviewers []string `json:"baseline_reviewers"`
+	// Scope is what reviewers were shown: the whole change ("full") or only
+	// what changed since the baseline ("delta"); ScopeReason says why.
+	Scope       string            `json:"scope"`
+	ScopeReason string            `json:"scope_reason"`
+	LastID      int               `json:"last_id"` // highest finding number ever assigned in this loop
+	DiffBytes   int               `json:"diff_bytes"`
+	FailOn      string            `json:"fail_on"`
+	TreeChanged bool              `json:"tree_changed"`
+	Stopped     *string           `json:"stopped"`
+	DurationMs  int64             `json:"duration_ms"`
+	Reviewers   []string          `json:"reviewers"`
+	Providers   map[string]string `json:"providers"`
 }
 
 type reviewDiffData struct {
@@ -230,10 +239,9 @@ func runDiffReview(cmd *cobra.Command, args []string, o diffReview) error {
 		return usage("%s", err)
 	}
 	doc.Meta.From = spec.From
-	if prior != nil && prior.Meta.From != spec.From {
-		return usage("--diff %s now starts at %s, but --prior %s reviewed from %s: the base moved, so the delta would hide "+
-			"changes no reviewer saw; start again at round 1", o.diff, short(spec.From), o.prior, short(prior.Meta.From))
-	}
+	// The start may move between rounds (a rebase onto a newer base): the
+	// reviewed change is then replayed onto the new start, below.
+	moved := prior != nil && prior.Meta.From != spec.From
 	if prior != nil {
 		for _, sha := range []*string{&prior.Meta.Snapshot, prior.Meta.Baseline} {
 			if sha == nil {
@@ -243,31 +251,32 @@ func runDiffReview(cmd *cobra.Command, args []string, o diffReview) error {
 				return usage("--prior %s: snapshot %q is not a tree in this repository (pruned, or another clone); start again at round 1", o.prior, *sha)
 			}
 		}
-		// The start is checked above; the end may move past what the prior
-		// round reviewed. Two working-tree rounds from one start are one review.
-		bothWorkingTree := spec.To == "" && !strings.Contains(prior.Meta.Base, "..")
-		if prior.Meta.Base != o.diff && !bothWorkingTree {
-			// Either tree will do: the round's own, or the last complete
-			// round's, which is where the delta starts when a reviewer missed it.
-			end := cmp.Or(spec.To, "HEAD") // a working-tree diff ends at HEAD
-			trees := []string{prior.Meta.Snapshot}
-			if prior.Meta.Baseline != nil {
-				trees = append(trees, *prior.Meta.Baseline)
-			}
-			if in, err := repo.HistoryHasTree(ctx, spec.From, end, trees...); err != nil {
-				return usage("--prior %s: %s", o.prior, err)
-			} else if !in {
-				return usage("--prior %s reviewed --diff %q, and no commit under %s has the exact tree that round reviewed "+
-					"(%s), so this is not the same change moved on; commit what it reviewed and build on that commit, "+
-					"or start again at round 1", o.prior, prior.Meta.Base, end, short(prior.Meta.Snapshot))
-			}
+		if moved && (!objectID.MatchString(prior.Meta.From) || !repo.IsCommit(ctx, prior.Meta.From)) {
+			return usage("--prior %s: its start %q is not a commit in this repository (pruned, or another clone); start again at round 1", o.prior, prior.Meta.From)
 		}
 	}
-	stateBefore, err := repo.GitState(ctx)
+
+	// A range is reviewed in a worktree of its end, so the caller's checkout
+	// (another branch, untracked files, edits made while reviewers run) never
+	// has to match it. The working tree is reviewed where it is.
+	where := repo
+	if spec.To != "" {
+		dir, err := reviewWorktreeDir()
+		if err != nil {
+			return usage("%s", err)
+		}
+		wt, cleanup, err := repo.AddReviewWorktree(ctx, dir, spec.To)
+		if err != nil {
+			return usage("%s", err)
+		}
+		defer cleanup()
+		where = wt
+	}
+	stateBefore, err := where.GitState(ctx)
 	if err != nil {
 		return usage("read the repository's state: %s", err)
 	}
-	treeBefore, err := repo.Snapshot(ctx)
+	treeBefore, err := where.Snapshot(ctx)
 	if err != nil {
 		return usage("snapshot the working tree: %s", err)
 	}
@@ -275,33 +284,65 @@ func runDiffReview(cmd *cobra.Command, args []string, o diffReview) error {
 	if spec.To != "" {
 		// Reviewers read files from the checkout, so it must be the tree under
 		// review; otherwise they judge one version and the anchors another.
-		if snapshot, err = repo.TreeOf(ctx, spec.To); err != nil {
+		want, err := repo.TreeOf(ctx, spec.To)
+		if err != nil {
 			return usage("%s", err)
 		}
-		if snapshot != treeBefore {
-			changes, err := repo.ChangedPaths(ctx, snapshot, treeBefore)
+		if want != treeBefore {
+			changes, err := repo.ChangedPaths(ctx, want, treeBefore)
 			if err != nil {
 				return usage("%s", err)
 			}
-			return usage("--diff %s reviews commits, but the working tree is not %s: %s. Reviewers read the checkout, so "+
-				"check out %s with no other changes (untracked files count; gitignore them or move them out), "+
-				"or review the working tree with --diff <base>", o.diff, short(spec.To), describeChanges(changes), short(spec.To))
+			return usage("a fresh checkout of %s does not read back as that commit (%s): a clean or smudge filter, or a "+
+				"line-ending setting, rewrites those files, so reviewers would read something else; check out %s and "+
+				"review it as the working tree with --diff %s", short(spec.To), describeChanges(changes), short(spec.To), short(spec.From))
 		}
 	}
 	doc.Meta.Snapshot = snapshot
+
+	if prior != nil && (moved || prior.Meta.Base != o.diff && !bothWorkingTree(spec, prior)) {
+		if err := sameChange(ctx, repo, spec, prior, snapshot, moved); err != nil {
+			return usage("--prior %s %s", o.prior, err)
+		}
+	}
 
 	// Round 2+ reviews the change since the last COMPLETE round (its
 	// baseline). A round a reviewer missed never advances the baseline, so
 	// what that reviewer did not see is reviewed again, not skipped.
 	diffFrom, deltaMode := spec.From, false
+	doc.Meta.Scope, doc.Meta.ScopeReason = scopeFull, "round 1 reviews the whole change"
+	var baseline *string // the prior baseline, on this round's start
 	if prior != nil {
 		ps := prior.Meta.Snapshot
 		doc.Meta.PriorSnapshot = &ps
+		baseline = prior.Meta.Baseline
+		var why string
+		if baseline != nil && moved {
+			if baseline, why, err = replayBaseline(ctx, repo, prior, spec, snapshot); err != nil {
+				return usage("%s", err)
+			}
+		}
 		// The baseline is coverage only for the reviewers who gave it: one
 		// added since never saw the change, so the round reviews it in full.
-		covered := !slices.ContainsFunc(reviewers, func(r string) bool { return !slices.Contains(prior.Meta.BaselineReviewers, r) })
-		if prior.Meta.Baseline != nil && covered {
-			diffFrom, deltaMode = *prior.Meta.Baseline, true
+		var joined []string
+		for _, r := range reviewers {
+			if !slices.Contains(prior.Meta.BaselineReviewers, r) {
+				joined = append(joined, r)
+			}
+		}
+		switch {
+		case prior.Meta.Baseline == nil:
+			doc.Meta.ScopeReason = "no earlier round was completed by every reviewer"
+		case baseline == nil:
+			doc.Meta.ScopeReason = why
+		case len(joined) > 0:
+			doc.Meta.ScopeReason = strings.Join(joined, ", ") + " did not complete an earlier round, so the whole change is reviewed"
+		default:
+			diffFrom, deltaMode = *baseline, true
+			doc.Meta.Scope, doc.Meta.ScopeReason = scopeDelta, "only what changed since the last round every reviewer completed"
+			if moved {
+				doc.Meta.ScopeReason += ", replayed onto the new start " + short(spec.From)
+			}
 		}
 	}
 	diff, err := repo.Diff(ctx, diffFrom, snapshot, 3)
@@ -340,7 +381,11 @@ func runDiffReview(cmd *cobra.Command, args []string, o diffReview) error {
 	defer budget.Close()
 	outcome := newOutcome(budget)
 	runner := &core.SubprocessRunner{}
-	warnGrokInTempDir(reviewers)
+	if where != repo {
+		warnGrokInTempDir(reviewers, where.Root)
+	} else {
+		warnGrokInTempDir(reviewers)
+	}
 	progress.runStarted(run{
 		command: "review", agents: reviewers,
 		timeout: budget.PerInvoke(), sessionTimeout: budget.SessionLimit(),
@@ -351,13 +396,24 @@ func runDiffReview(cmd *cobra.Command, args []string, o diffReview) error {
 	entries := make([]reviewerEntry, len(reviewers))
 	callErrs := make([]error, len(reviewers))
 	skipCalls := deltaMode && strings.TrimSpace(diff) == ""
+	if skipCalls && len(dismiss) == 0 && spec.To != "" {
+		// Rerunning a range whose end did not move reviews nothing and exits 0,
+		// which reads as "the fix was reviewed". Say what to run instead.
+		if err := staleRange(ctx, repo, o.diff, spec, snapshot, prior.Meta.Round); err != nil {
+			return usage("%s", err)
+		}
+	}
 	if skipCalls {
+		doc.Meta.ScopeReason = "nothing changed since the last round every reviewer completed, so no reviewer ran"
 		for i, name := range reviewers {
 			entries[i] = reviewerEntry{Provider: name, Parse: "not_run"}
 		}
 	} else {
 		prompt := core.BuildReviewPrompt(!deltaMode, doc.Meta.Round, o.diff, doc.Data.Brief, diff, open)
 		opts := providers.InvokeOptions{Model: o.model, Timeout: budget.PerInvoke(), ReadOnly: true, Schema: core.ReviewSchema}
+		if where != repo {
+			opts.Dir = where.Root
+		}
 		provs := make([]providers.Provider, len(reviewers))
 		for i, name := range reviewers {
 			if provs[i], err = getProvider(name, cfg, runner); err != nil { // validated above
@@ -386,17 +442,21 @@ func runDiffReview(cmd *cobra.Command, args []string, o diffReview) error {
 		outcome.Fail("working-tree", errors.New(msg))
 		doc.Errors = append(doc.Errors, reviewError{Stage: "tree_check", Kind: "provider", Message: msg})
 	}
-	if stateAfter, err := repo.GitState(ctx); err != nil {
+	checkout := "the working tree"
+	if where != repo {
+		checkout = "the checkout of " + short(spec.To) + " reviewers read"
+	}
+	if stateAfter, err := where.GitState(ctx); err != nil {
 		checkFailed = true
 	} else if stateAfter != stateBefore {
 		// Not snapshotting again: a filter or hook planted in .git/config
 		// would run inside that `git add`.
 		tamper("this checkout's HEAD, index, or git's config, hooks or info files changed while reviewers ran; inspect .git before trusting it")
-	} else if treeAfter, err := repo.Snapshot(ctx); err != nil {
+	} else if treeAfter, err := where.Snapshot(ctx); err != nil {
 		checkFailed = true
 	} else if treeAfter != treeBefore {
-		tamper(fmt.Sprintf("the working tree changed while reviewers ran (%s → %s); inspect `git status` before trusting it",
-			short(treeBefore), short(treeAfter)))
+		tamper(fmt.Sprintf("%s changed while reviewers ran (%s → %s); inspect `git status` before trusting it",
+			checkout, short(treeBefore), short(treeAfter)))
 	}
 	if checkFailed {
 		msg := "could not check the working tree after the review; treat it as possibly changed"
@@ -437,8 +497,8 @@ func runDiffReview(cmd *cobra.Command, args []string, o diffReview) error {
 	// A reviewer the baseline already covers is held to the change since then,
 	// even in a round that is a full review for a reviewer added since.
 	var baseDelta core.Delta
-	if !deltaMode && prior != nil && prior.Meta.Baseline != nil {
-		if baseDelta, err = repo.Delta(ctx, *prior.Meta.Baseline, snapshot); err != nil {
+	if !deltaMode && baseline != nil {
+		if baseDelta, err = repo.Delta(ctx, *baseline, snapshot); err != nil {
 			return usage("%s", err)
 		}
 	}
@@ -465,8 +525,8 @@ func runDiffReview(cmd *cobra.Command, args []string, o diffReview) error {
 	switch {
 	case !reviewerFailed:
 		doc.Meta.Baseline, doc.Meta.BaselineReviewers = &snapshot, reviewers
-	case prior != nil:
-		doc.Meta.Baseline, doc.Meta.BaselineReviewers = prior.Meta.Baseline, prior.Meta.BaselineReviewers
+	case baseline != nil:
+		doc.Meta.Baseline, doc.Meta.BaselineReviewers = baseline, prior.Meta.BaselineReviewers
 	}
 	doc.Data.Reviewers = entries
 	for i, e := range entries {
@@ -734,20 +794,146 @@ func short(sha string) string {
 	return sha
 }
 
+// bothWorkingTree reports whether this round and the prior one both review the
+// working tree: one review however the start is spelt.
+func bothWorkingTree(spec core.DiffSpec, prior *reviewDoc) bool {
+	return spec.To == "" && !strings.Contains(prior.Meta.Base, "..")
+}
+
+// sameChange refuses a --prior from another change. A round may spell --diff
+// differently, move its end, amend, squash or rebase; it is the same change if
+// the reviewed tree is still in the new end's history, or if the new change
+// touches a file the reviewed one touched. Correctness does not rest on this:
+// every round diffs trees from the baseline, so nothing that changed goes
+// unseen. It catches a --prior passed to the wrong review.
+func sameChange(ctx context.Context, repo *core.Repo, spec core.DiffSpec, prior *reviewDoc, snapshot string, moved bool) error {
+	if !moved {
+		trees := []string{prior.Meta.Snapshot}
+		if prior.Meta.Baseline != nil {
+			trees = append(trees, *prior.Meta.Baseline)
+		}
+		end := cmp.Or(spec.To, "HEAD") // a working-tree diff ends at HEAD
+		if in, err := repo.HistoryHasTree(ctx, spec.From, end, trees...); err != nil || in {
+			return err
+		}
+	}
+	was, err := repo.ChangedPaths(ctx, prior.Meta.From, prior.Meta.Snapshot)
+	if err != nil {
+		return err
+	}
+	now, err := repo.ChangedPaths(ctx, spec.From, snapshot)
+	if err != nil {
+		return err
+	}
+	if sharePath(was, now) {
+		return nil
+	}
+	return fmt.Errorf("reviewed a change to %s, and this --diff changes none of those files, so it is another change, "+
+		"not that one moved on; pass this change's own last result as --prior, or drop --prior to start at round 1",
+		quotedPaths(was))
+}
+
+// replayBaseline puts the last complete round's tree on this round's new
+// start, as a rebase did to the change, so the delta from it holds only the
+// change's own new edits, not what the new start brought. It returns nil and
+// the reason when the round must review the whole change instead.
+func replayBaseline(ctx context.Context, repo *core.Repo, prior *reviewDoc, spec core.DiffSpec, snapshot string) (*string, string, error) {
+	upstream, err := repo.ChangedPaths(ctx, prior.Meta.From, spec.From)
+	if err != nil {
+		return nil, "", err
+	}
+	reviewed, err := repo.ChangedPaths(ctx, prior.Meta.From, *prior.Meta.Baseline)
+	if err != nil {
+		return nil, "", err
+	}
+	current, err := repo.ChangedPaths(ctx, spec.From, snapshot)
+	if err != nil {
+		return nil, "", err
+	}
+	// Where the new start touched the change's own files, the reviewed lines
+	// now sit in code no reviewer saw them beside.
+	var touched []core.FileChange
+	for _, u := range upstream {
+		if sharePath([]core.FileChange{u}, reviewed) || sharePath([]core.FileChange{u}, current) {
+			touched = append(touched, u)
+		}
+	}
+	if len(touched) > 0 {
+		return nil, fmt.Sprintf("the start moved from %s to %s and the new start changed files this change touches (%s), "+
+			"so the whole change is reviewed again", short(prior.Meta.From), short(spec.From), quotedPaths(touched)), nil
+	}
+	tree, clean, err := repo.Replay(ctx, prior.Meta.From, spec.From, *prior.Meta.Baseline)
+	if err != nil {
+		return nil, "", err
+	}
+	if !clean {
+		return nil, fmt.Sprintf("the start moved from %s to %s and the reviewed change does not apply cleanly to it, "+
+			"so the whole change is reviewed again", short(prior.Meta.From), short(spec.From)), nil
+	}
+	return &tree, "", nil
+}
+
+func sharePath(a, b []core.FileChange) bool {
+	return slices.ContainsFunc(a, func(x core.FileChange) bool {
+		return slices.ContainsFunc(b, func(y core.FileChange) bool { return x.Path == y.Path })
+	})
+}
+
+// staleRange refuses a range round that reviews nothing while the caller's
+// checkout differs from the range's end: almost always the previous round's
+// command rerun after a fix was committed (or left uncommitted).
+func staleRange(ctx context.Context, repo *core.Repo, diff string, spec core.DiffSpec, snapshot string, priorRound int) error {
+	here, err := repo.Snapshot(ctx)
+	if err != nil || here == snapshot {
+		return err
+	}
+	changes, err := repo.ChangedPaths(ctx, snapshot, here)
+	if err != nil {
+		return err
+	}
+	toHead := diff + "..HEAD"
+	if before, _, ok := strings.Cut(diff, "..."); ok {
+		toHead = before + "...HEAD"
+	} else if before, _, ok := strings.Cut(diff, ".."); ok {
+		toHead = before + "..HEAD"
+	}
+	return fmt.Errorf("--diff %s: nothing in it changed since round %d, so no reviewer would look at anything, but your "+
+		"checkout differs from %s (%s). To review commits made since, end the range at HEAD: --diff %s. To review "+
+		"uncommitted work too, review the working tree: --diff %s. To only dismiss findings, pass --dismiss",
+		diff, priorRound, short(spec.To), describeChanges(changes), toHead, short(spec.From))
+}
+
+// reviewWorktreeDir is where range reviews check their end out: the user's
+// cache directory, never a temp directory, where grok's sandbox can write.
+func reviewWorktreeDir() (string, error) {
+	cache, err := os.UserCacheDir()
+	if err != nil {
+		return "", fmt.Errorf("no cache directory for the review checkout: %w", err)
+	}
+	return filepath.Join(cache, "dootsabha", "worktrees"), nil
+}
+
 // describeChanges names how the checkout differs from a commit, the first few
 // paths quoted: `"scratch/qa.log" (not in the commit), "main.go" (modified)`.
 // Quoting keeps a name's control bytes off the terminal and its commas from
 // reading as separators.
 func describeChanges(cs []core.FileChange) string {
-	const shown = 5
 	how := map[string]string{"A": "not in the commit", "D": "missing", "M": "modified", "T": "type changed"}
+	return listPaths(cs, func(c core.FileChange) string {
+		return fmt.Sprintf("%q (%s)", c.Path, cmp.Or(how[c.Status], c.Status))
+	})
+}
+
+// quotedPaths names the first few paths, quoted: `"a.go", "b.go" and 3 more`.
+func quotedPaths(cs []core.FileChange) string {
+	return listPaths(cs, func(c core.FileChange) string { return fmt.Sprintf("%q", c.Path) })
+}
+
+func listPaths(cs []core.FileChange, name func(core.FileChange) string) string {
+	const shown = 5
 	var parts []string
 	for _, c := range cs[:min(len(cs), shown)] {
-		h := how[c.Status]
-		if h == "" {
-			h = c.Status
-		}
-		parts = append(parts, fmt.Sprintf("%q (%s)", c.Path, h))
+		parts = append(parts, name(c))
 	}
 	if len(cs) > shown {
 		parts = append(parts, fmt.Sprintf("and %d more", len(cs)-shown))
@@ -769,6 +955,11 @@ func renderDiffReview(rc *output.RenderContext, doc *reviewDoc) {
 		target = m.Base
 	}
 	info := fmt.Sprintf("round %d of %d · %s → %s · %s", m.Round, m.MaxRounds, m.Base, target, strings.Join(m.Reviewers, ", "))
+	if m.Round > 1 && m.Scope == scopeDelta {
+		info += " · changes since the last complete round"
+	} else if m.Round > 1 {
+		info += " · whole change: " + m.ScopeReason
+	}
 	if rc.IsTTY {
 		fmt.Fprintln(os.Stdout, output.CommandHeader(rc, "Review", info)) //nolint:errcheck
 		fmt.Fprintln(os.Stdout)                                           //nolint:errcheck

@@ -36,6 +36,10 @@ type InvokeOptions struct {
 	// Schema asks the CLI for output in this JSON schema. When the CLI returns
 	// it, Content is that JSON document; otherwise Content is the reply text.
 	Schema []byte
+	// Dir is the checkout a review reads, when it is not the caller's working
+	// directory (a range is reviewed in a worktree of its end). agy ignores it:
+	// it reviews from the diff alone, in an empty scratch directory.
+	Dir string
 }
 
 // ProviderResult holds the structured output of a successful provider invocation.

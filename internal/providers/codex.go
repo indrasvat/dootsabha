@@ -99,7 +99,11 @@ func (p *CodexProvider) Invoke(ctx context.Context, prompt string, opts InvokeOp
 	}
 
 	slog.Debug("codex invoke", "binary", pc.Binary, "model", model, "prompt_len", len(prompt), "read_only", opts.ReadOnly)
-	res, err := p.runner.Run(ctx, pc.Binary, args, runOpts...)
+	binary, runOpts, err := inReviewDir(pc.Binary, opts, runOpts)
+	if err != nil {
+		return nil, fmt.Errorf("codex invoke: %w", err)
+	}
+	res, err := p.runner.Run(ctx, binary, args, runOpts...)
 	if err != nil {
 		return nil, fmt.Errorf("codex invoke: %w", err)
 	}

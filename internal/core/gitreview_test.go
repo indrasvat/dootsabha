@@ -174,6 +174,69 @@ func TestHistoryHasTreeFindsTheReviewedCommit(t *testing.T) {
 	}
 }
 
+func TestReplayPutsTheReviewedChangeOnANewStart(t *testing.T) {
+	ctx := context.Background()
+	dir := newRepoT(t)
+	oldStart := gitT(t, dir, "rev-parse", "HEAD")
+	gitT(t, dir, "checkout", "-q", "-b", "topic")
+	writeT(t, dir, "bank.go", "package bank\n\nfunc Transfer() { reviewed() }\n")
+	gitT(t, dir, "commit", "-qam", "change")
+	reviewed := gitT(t, dir, "rev-parse", "HEAD^{tree}")
+	gitT(t, dir, "checkout", "-q", "main")
+	writeT(t, dir, "up.txt", "upstream\n")
+	gitT(t, dir, "add", "up.txt")
+	gitT(t, dir, "commit", "-qm", "upstream")
+	newStart := gitT(t, dir, "rev-parse", "HEAD")
+	repo, _ := OpenRepo(ctx, dir)
+
+	tree, clean, err := repo.Replay(ctx, oldStart, newStart, reviewed)
+	if err != nil || !clean {
+		t.Fatalf("Replay = %q, %v, %v; want a clean tree", tree, clean, err)
+	}
+	// The rebase of the reviewed commit is exactly that tree: the delta from it holds only new edits.
+	gitT(t, dir, "checkout", "-q", "topic")
+	gitT(t, dir, "rebase", "-q", "main")
+	if rebased := gitT(t, dir, "rev-parse", "HEAD^{tree}"); tree != rebased {
+		t.Errorf("replayed tree %s, but rebasing gave %s", tree, rebased)
+	}
+
+	gitT(t, dir, "checkout", "-q", "-b", "clash", newStart)
+	writeT(t, dir, "bank.go", "package bank\n\nfunc Transfer() { other() }\n")
+	gitT(t, dir, "commit", "-qam", "clash")
+	clash := gitT(t, dir, "rev-parse", "HEAD")
+	if _, clean, err := repo.Replay(ctx, oldStart, clash, reviewed); err != nil || clean {
+		t.Errorf("Replay onto a conflicting start: clean %v, err %v; want a conflict, no error", clean, err)
+	}
+}
+
+func TestAddReviewWorktreeChecksOutTheEndAndLeavesNothing(t *testing.T) {
+	ctx := context.Background()
+	dir := newRepoT(t)
+	end := gitT(t, dir, "rev-parse", "HEAD")
+	writeT(t, dir, "bank.go", "package bank\n\n// uncommitted\n")
+	writeT(t, dir, "scratch.log", "qa\n")
+	repo, _ := OpenRepo(ctx, dir)
+
+	wt, cleanup, err := repo.AddReviewWorktree(ctx, t.TempDir(), end)
+	if err != nil {
+		t.Fatal(err)
+	}
+	snap, err := wt.Snapshot(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := gitT(t, dir, "rev-parse", end+"^{tree}"); snap != want {
+		t.Errorf("the review checkout reads as %s, want the end's tree %s (the caller's edits leaked in?)", snap, want)
+	}
+	cleanup()
+	if _, err := os.Stat(wt.Root); !os.IsNotExist(err) {
+		t.Errorf("review checkout %s still exists after cleanup", wt.Root)
+	}
+	if list := gitT(t, dir, "worktree", "list", "--porcelain"); strings.Count(list, "worktree ") != 1 {
+		t.Errorf("git still lists the review worktree:\n%s", list)
+	}
+}
+
 func TestChangedPathsReadsAwkwardNames(t *testing.T) {
 	ctx := context.Background()
 	dir := newRepoT(t)

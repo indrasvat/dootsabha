@@ -1,15 +1,16 @@
 # `review --diff` reference
 
 Contents: [Flags](#flags) · [The JSON document](#the-json-document) ·
-[Statuses](#statuses) · [Scope](#scope) · [Reviewers](#reviewers) ·
+[Statuses](#statuses) · [Scope](#scope) · [Following a change](#following-a-change) ·
+[Where reviewers read](#where-reviewers-read) · [Reviewers](#reviewers) ·
 [Errors and exit codes](#errors-and-exit-codes)
 
 ## Flags
 
 | Flag | Alias | Default | Meaning |
 |---|---|---|---|
-| `--diff <rev\|A..B\|A...B>` | `--antar` | — | The change. A revision compares the working tree (untracked, non-ignored files included); `A..B` and `A...B` compare commits, as in `git diff`, and need `B` checked out with no other changes (untracked files count; the refusal names the paths that differ). |
-| `--prior <file>` | `--purva` | — | The previous round's `--json` result. Re-checks only the fix since then. `--diff` keeps its start; its end may move on to a commit that contains what that round reviewed (`A..B`, then `A..C` once fix `C` is committed on `B`, or the working tree on top of it). |
+| `--diff <rev\|A..B\|A...B>` | `--antar` | — | The change. A revision compares the working tree (untracked, non-ignored files included); `A..B` and `A...B` compare commits, as in `git diff`. A range is reviewed in a temporary checkout of `B`, so your own checkout does not matter (see [Where reviewers read](#where-reviewers-read)). |
+| `--prior <file>` | `--purva` | — | The previous round's `--json` result. Re-checks only the fix since then. `--diff` may change between rounds: the end may move on (`A..B`, then `A..C` or `A..HEAD`), commits may be amended or squashed, and the start may move after a rebase. It must still be the same change: see [Following a change](#following-a-change). |
 | `--reviewers a,b` | `--sameekshak` | `codex,grok` (round 2+: the prior round's) | Any of `claude`, `codex`, `agy`, `grok`, each once. |
 | `--brief <file>` | `--saar` | — (round 2+: the prior round's) | What the change is for and where to look. |
 | `--fail-on P0\|P1\|P2` | `--seema` | `P1` (round 2+: the prior round's) | The lowest severity that blocks. |
@@ -32,6 +33,7 @@ and states the size. Narrow `--diff`, or review in parts.
     "round": 2, "max_rounds": 5, "base": "main", "from": "<commit sha>",
     "snapshot": "<tree sha>", "prior_snapshot": "<tree sha>", "baseline": "<tree sha>",
     "baseline_reviewers": ["codex", "grok"],
+    "scope": "delta", "scope_reason": "only what changed since the last round every reviewer completed",
     "last_id": 7, "diff_bytes": 1840,
     "fail_on": "P1", "tree_changed": false, "stopped": null, "duration_ms": 41210,
     "reviewers": ["codex", "grok"], "providers": {"codex": "ok", "grok": "ok"}
@@ -60,6 +62,10 @@ and states the size. Narrow `--diff`, or review in parts.
   added since gets a full review that round, while those already covered stay
   held to the change since the baseline. Both are unreferenced objects: git prunes them after
   about two weeks, after which `--prior` exits 2 and you start again at round 1.
+- `scope` is what reviewers were shown: `full` (the whole change, every round 1)
+  or `delta` (only what changed since `baseline`). `scope_reason` says why, in
+  words: a reviewer that failed or joined, or a rebase onto a start that changed
+  the change's own files, makes a later round `full`. Findings carry over either way.
 - `last_id` is the highest finding number assigned so far; ids are never reused.
 - `stopped` is `null` for a review that ran. Anything else (`round_cap`, `usage`,
   `config`) means no reviewer ran, and such a document is refused as `--prior`.
@@ -102,6 +108,29 @@ moves them through the change since the last.
 - A round with no change since the prior one calls no agent. The statuses are
   recomputed, and `--dismiss` applied, so a dismiss-only round is free.
 
+## Following a change
+
+The delta is a tree diff from the last complete round, so nothing that changed
+between rounds goes unseen, whatever the history.
+
+| Between rounds you | Round N+1 |
+|---|---|
+| committed a fix on top, or amended or squashed | delta: what changed since the reviewed tree |
+| rebased onto a start that changed **other** files | delta: the reviewed change is replayed onto the new start (`git merge-tree`), so only your new edits are sent; how they meet the new start's work is not re-reviewed |
+| rebased onto a start that changed **the change's own** files | `scope: "full"`: the whole change against the new start, findings carried |
+| pointed `--prior` at another change (no file in common, reviewed tree not in its history) | exit 2 |
+| reran a range whose end did not move while your checkout moved on | exit 2, naming the `--diff` to run |
+
+## Where reviewers read
+
+A working-tree diff is reviewed in your checkout. A range `A..B` is checked out,
+detached, in a temporary worktree under your cache directory
+(`~/Library/Caches/dootsabha/worktrees`, `~/.cache/dootsabha/worktrees`; never a
+temp dir, where grok's sandbox can write) and removed afterwards. That checkout
+has tracked files only: no submodule contents, no ignored files. If a clean or
+smudge filter makes it differ from `B`, the command exits 2 naming the files. A
+run killed with SIGKILL can leave one behind: delete it, then `git worktree prune`.
+
 ## Reviewers
 
 | Agent | How it is kept read-only | How the prompt travels |
@@ -116,9 +145,10 @@ appears in argv, where any local user could read it with `ps`. In review mode a
 reviewer's argv is fixed: flags from your config are not passed (codex keeps its
 reasoning effort), so no config can widen what a reviewer may do. Anything a
 reviewer leaves running is killed when it returns. Every reviewer is covered by
-the tree check: the working tree, the index (a staged hunk would land in your
-next commit), and this checkout's HEAD and branch, and git's config, hooks and info files, before and
-after the run. Any difference sets
+the tree check on the checkout it reads (yours, or a range's temporary one): its
+files, its index (a staged hunk would land in your next commit), its HEAD and
+branch, and git's config, hooks and info files, before and after the run. Any
+difference sets
 `meta.tree_changed`, adds a `tree_check` error, and makes the verdict
 `INCOMPLETE` or `FIX`, never `SHIP`. dootsabha runs its own git commands with
 hooks disabled.
@@ -142,7 +172,7 @@ says which budget a timeout hit. `stage: "tree_check"` reports a changed tree.
 | 5 | a reviewer failed or gave no usable answer, or the tree changed; the rest of the findings are there |
 | 4 | a reviewer timed out (outranks 3 and 5) |
 | 3 | no reviewer gave a usable answer (outranks 5, even when the tree also changed: check `meta.tree_changed`) |
-| 2 | bad flags or range; a range whose end is not checked out cleanly; empty diff; diff over the cap; `--prior` with a moved base or from a `--diff` that does not contain what it reviewed, refused, unreadable or pruned; a review file or stdout inside the working tree; the round cap (`meta.stopped: "round_cap"`, no agent called) |
+| 2 | bad flags or range; a range whose fresh checkout a filter rewrites; empty diff; diff over the cap; `--prior` from another change, refused, unreadable or pruned; a rerun range round that would review nothing while your checkout moved on; a review file or stdout inside the working tree; the round cap (`meta.stopped: "round_cap"`, no agent called) |
 | 6 | config error |
 
 Every exit, including 2, writes one JSON document under `--json`.

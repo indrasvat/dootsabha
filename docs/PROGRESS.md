@@ -233,6 +233,10 @@ All 4 items addressed in PRD v1.6.
 - A range can take further rounds as fixes are committed: after `A..B`, `--diff
   A..C --prior` reviews only `B..C` once every reviewer completed `A..B` and none was added (#47). A range refused because the checkout
   is not `B` names the paths that differ.
+- A range is reviewed in a temporary worktree of its end: the caller's checkout no
+  longer matters. Rounds follow amends, squashes and rebases onto a newer start
+  (replayed with `git merge-tree`); `meta.scope` says full or delta, and why. A rerun
+  range that would review nothing exits 2 naming `--diff A..HEAD` (#50).
 
 ### What Works End-to-End (712)
 

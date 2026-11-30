@@ -393,6 +393,72 @@ func (r *Repo) ChangedPaths(ctx context.Context, from, to string) ([]FileChange,
 	return cs, nil
 }
 
+// AddReviewWorktree checks commit out, detached, in a new worktree under dir
+// and returns that checkout and a cleanup that removes it. Reviewers of a range
+// read files there, so the caller's checkout (another branch, untracked files,
+// edits made while the review runs) never has to match the range's end.
+//
+// dir must be outside temp directories: grok's read-only sandbox can still
+// write under them. Hooks stay off (gitBase), so no post-checkout hook runs.
+func (r *Repo) AddReviewWorktree(ctx context.Context, dir, commit string) (*Repo, func(), error) {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, nil, fmt.Errorf("review worktree: %w", err)
+	}
+	path, err := os.MkdirTemp(dir, "review-")
+	if err != nil {
+		return nil, nil, fmt.Errorf("review worktree: %w", err)
+	}
+	cleanup := func() {
+		// The review's context may be over by now; removal still has to run.
+		c, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		_, _ = r.git(c, nil, "worktree", "remove", "--force", "--force", path)
+		_ = os.RemoveAll(path)
+		_, _ = r.git(c, nil, "worktree", "prune")
+	}
+	if _, err := r.git(ctx, nil, "worktree", "add", "--detach", "--quiet", path, commit); err != nil {
+		cleanup()
+		return nil, nil, fmt.Errorf("review worktree: %w", err)
+	}
+	return &Repo{Root: path}, cleanup, nil
+}
+
+// Replay applies the change from..tree onto newFrom, as a rebase would, and
+// returns the resulting tree. clean is false when it does not apply without a
+// conflict. It writes objects only: no checkout, index or ref changes.
+func (r *Repo) Replay(ctx context.Context, from, newFrom, tree string) (result string, clean bool, err error) {
+	// merge-tree wants commits; wrap the tree in an unreferenced one, with a
+	// fixed identity so it works where no user.name is set.
+	env := []string{
+		"GIT_AUTHOR_NAME=dootsabha", "GIT_AUTHOR_EMAIL=dootsabha@localhost", "GIT_AUTHOR_DATE=1700000000 +0000",
+		"GIT_COMMITTER_NAME=dootsabha", "GIT_COMMITTER_EMAIL=dootsabha@localhost", "GIT_COMMITTER_DATE=1700000000 +0000",
+	}
+	c, err := r.git(ctx, env, "commit-tree", tree, "-p", from, "-m", "reviewed")
+	if err != nil {
+		return "", false, fmt.Errorf("replay: %w", err)
+	}
+	res, err := r.run(ctx, nil, true, "merge-tree", "--write-tree", "--no-messages", "--merge-base="+from, newFrom, strings.TrimSpace(c))
+	switch {
+	case err != nil:
+		return "", false, fmt.Errorf("replay: git merge-tree: %w", err)
+	case res.ExitCode == 1: // conflicts
+		return "", false, nil
+	case res.ExitCode != 0:
+		return "", false, fmt.Errorf("replay: git merge-tree: %s", strings.TrimSpace(string(res.Stderr)))
+	}
+	out := strings.Fields(string(res.Stdout))
+	if len(out) == 0 {
+		return "", false, fmt.Errorf("replay: git merge-tree printed no tree")
+	}
+	return out[0], true, nil
+}
+
+// IsCommit reports whether sha names a commit in this repository.
+func (r *Repo) IsCommit(ctx context.Context, sha string) bool {
+	out, err := r.git(ctx, nil, "cat-file", "-t", "--end-of-options", sha)
+	return err == nil && strings.TrimSpace(out) == "commit"
+}
+
 // TreeOf returns the tree of a commit.
 func (r *Repo) TreeOf(ctx context.Context, commit string) (string, error) {
 	out, err := r.git(ctx, nil, "rev-parse", "--verify", "--end-of-options", commit+"^{tree}")

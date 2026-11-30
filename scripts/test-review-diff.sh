@@ -148,7 +148,7 @@ fixture usage
 # Fixtures built in the same second get the same base commit; this one must not.
 git -c user.name=t -c user.email=t@t commit -q --allow-empty -m "usage's own history"
 run lineage --diff HEAD --prior "$W/r1.json"
-check "--prior from another repository: exit 2, the base moved" '[ "$(rc lineage)" = 2 ] && grep -q "the base moved" "$OUT/lineage.err"'
+check "--prior from another repository: exit 2, not from this repository" '[ "$(rc lineage)" = 2 ] && grep -q "pruned, or another clone" "$OUT/lineage.err"'
 git stash -q
 run empty --diff main --reviewers codex
 git stash pop -q
@@ -190,10 +190,14 @@ run moved1 --diff base --reviewers codex
 cp "$OUT/moved1.json" "$W/moved1.json"
 git -c user.name=t -c user.email=t@t commit -q --allow-empty -m "elsewhere" && git branch -f base HEAD
 run moved2 --diff base --prior "$W/moved1.json"
-check "the base moved between rounds: exit 2" '[ "$(rc moved2)" = 2 ] && grep -q "the base moved" "$OUT/moved2.err"'
+check "the base moved between rounds, touching nothing of the change: round 2, delta" \
+  '[ "$(rc moved2)" = 0 ] && [ "$(q moved2 .meta.round)" = 2 ] && [ "$(q moved2 .meta.scope)" = delta ]'
 git checkout -q -b topic && git -c user.name=t -c user.email=t@t commit -qam "the change" && git checkout -q main
-run range-mismatch --diff main..topic --reviewers codex
-check "a range whose end is not checked out: exit 2" '[ "$(rc range-mismatch)" = 2 ] && grep -q "working tree is not" "$OUT/range-mismatch.err"'
+MOCK_REVIEW_LOG="$W/log-away" run range-away --diff main..topic --reviewers codex
+check "a range whose end is not checked out is reviewed in a checkout of its end" \
+  '[ "$(rc range-away)" = 0 ] && [ "$(sed -n 2p "$W/log-away/codex.1.cwd")" = "$(git rev-parse topic)" ]'
+check "...outside temp dirs and the caller checkout, and gone afterwards" \
+  'd=$(sed -n 1p "$W/log-away/codex.1.cwd"); case $d in /tmp/*|/private/*|"$PWD"*) false ;; esac && [ ! -e "$d" ] && [ "$(git worktree list | wc -l)" -eq 1 ]'
 git checkout -q topic
 run range-ok --diff main...topic --reviewers codex
 check "a range whose end is checked out, clean: exit 0" '[ "$(rc range-ok)" = 0 ]'
@@ -219,15 +223,24 @@ check "the working tree can follow a range once it holds that commit: exit 0, ro
 git checkout -q -b elsewhere main && git -c user.name=t -c user.email=t@t commit -q --allow-empty -m "unrelated"
 D=$(git rev-parse HEAD)
 run range-unrelated --diff "main..$D" --prior "$W/range-r1.json"
-check "a range that does not contain the reviewed commit: exit 2, says why" \
-  '[ "$(rc range-unrelated)" = 2 ] && grep -q "not the same change moved on" "$OUT/range-unrelated.err"'
-git checkout -q topic && echo qa > scratch.log && echo qa > "$(printf 'x\033]0;T\007.log')"
-run range-dirty --diff "main..$C" --reviewers codex
-check "a range refused for a dirty checkout names the untracked path" \
-  '[ "$(rc range-dirty)" = 2 ] && grep -qF "\"scratch.log\" (not in the commit)" "$OUT/range-dirty.err"'
-check "a path's control bytes are quoted, never written to the terminal" \
-  'grep -qF "x\x1b]0;T\a.log" "$OUT/range-dirty.err" && ! grep -q "$(printf "\033")" "$OUT/range-dirty.err"'
-rm scratch.log x*.log
+check "a range that changes none of the reviewed files: exit 2, says why" \
+  '[ "$(rc range-unrelated)" = 2 ] && grep -q "it is another change" "$OUT/range-unrelated.err"'
+git checkout -q topic && echo qa > scratch.log && echo qa > "$(printf 'x\033]0;T\007.log')" && printf '// wip\n' >> ledger.go
+MOCK_REVIEW_LOG="$W/log-dirty" MOCK_CODEX_WRITE="$PWD/edited-meanwhile.txt" run range-dirty --diff "main..$C" --reviewers codex
+check "a range reviews its end with untracked files and edits in the checkout, and edits made meanwhile" \
+  '[ "$(rc range-dirty)" = 0 ] && [ "$(q range-dirty .meta.tree_changed)" = false ] && [ "$(sed -n 2p "$W/log-dirty/codex.1.cwd")" = "$C" ]'
+check "...and reviewers never see edits made in the caller checkout" '! grep -q "wip" "$W/log-dirty/codex.1.prompt"'
+rm edited-meanwhile.txt
+MOCK_CODEX_WRITE=planted.txt run range-tamper --diff "main..$C" --reviewers codex
+check "a reviewer writing into the checkout it reviews: tree_changed, exit 5" \
+  '[ "$(rc range-tamper)" = 5 ] && [ "$(q range-tamper .meta.tree_changed)" = true ] && [ ! -e planted.txt ]'
+# The previous round's command rerun after the fix: it would review nothing.
+run range-stale --diff "main..$C" --prior "$W/range-r2.json"
+check "a rerun range that reviews nothing while the checkout moved on: exit 2, names main..HEAD" \
+  '[ "$(rc range-stale)" = 2 ] && grep -qF -- "--diff main..HEAD" "$OUT/range-stale.err"'
+check "control bytes in a path are quoted, never written to the terminal" \
+  'grep -qF "x\x1b]0;T\a.log" "$OUT/range-stale.err" && ! grep -q "$(printf "\033")" "$OUT/range-stale.err"'
+rm scratch.log x*.log && git checkout -q -- ledger.go
 printf 'more\n' >> ledger.go
 run wt-r1 --diff main --reviewers codex
 cp "$OUT/wt-r1.json" "$W/wt-r1.json"
@@ -255,6 +268,41 @@ check "after an incomplete round on uncommitted work, the committed fix follows:
   '[ "$(rc fo2)" = 5 ] && [ "$(rc fo3)" = 0 ] && [ "$(q fo3 .meta.round)" = 3 ]'
 check "...and grok, who missed round 2, is shown everything since round 1" \
   'grep -q "// wip" "$W/log-fo3/grok.1.prompt" && grep -q "// final" "$W/log-fo3/grok.1.prompt"'
+
+# The branch is rebased onto a newer main between rounds (issue #50).
+fixture rebase
+g() { git -c user.name=t -c user.email=t@t "$@"; }
+git checkout -q -b topic && g commit -qam "the change"
+MOCK_CODEX_REVIEW=$(answer "$P0") run rb1 --diff main..HEAD --reviewers codex
+cp "$OUT/rb1.json" "$W/rb1.json"
+git checkout -q main && printf 'upstream work\n' > upstream.txt && git add upstream.txt && g commit -qm upstream && git checkout -q topic
+g rebase -q main
+printf 'package bank\n\nfunc Transfer(from, to *Account, amt int) error {\n\tif err := from.Withdraw(amt); err != nil {\n\t\treturn err\n\t}\n\tto.Balance += amt\n\treturn nil\n}\n' > bank.go
+g commit -qam "the fix"
+MOCK_REVIEW_LOG="$W/log-rb2" MOCK_CODEX_REVIEW=$(answer "" '{"id":"f1","status":"closed","evidence":"returns the error"}') \
+  run rb2 --diff main..HEAD --prior "$W/rb1.json"
+check "rebased onto a main that changed other files: round 2, delta, f1 closed" \
+  '[ "$(rc rb2)" = 0 ] && [ "$(q rb2 .meta.round)" = 2 ] && [ "$(q rb2 .meta.scope)" = delta ] && [ "$(q rb2 .data.findings[0].status)" = closed ]'
+check "...and reviewers see only the fix, not new work on main or the reviewed change" \
+  'grep -q "err != nil" "$W/log-rb2/codex.1.prompt" && ! grep -q "upstream work" "$W/log-rb2/codex.1.prompt" && ! grep -q "Ledger records" "$W/log-rb2/codex.1.prompt"'
+cp "$OUT/rb2.json" "$W/rb2.json"
+git checkout -q main && printf '\n// upstream note\n' >> bank.go && g commit -qam "upstream touches bank.go" && git checkout -q topic
+g rebase -q main && printf '// more\n' >> ledger.go && g commit -qam "more"
+MOCK_REVIEW_LOG="$W/log-rb3" run rb3 --diff main..HEAD --prior "$W/rb2.json"
+check "rebased onto a main that changed the change's own file: a full round 3, saying why, findings carried" \
+  '[ "$(rc rb3)" = 0 ] && [ "$(q rb3 .meta.round)" = 3 ] && [ "$(q rb3 .meta.scope)" = full ] && q rb3 .meta.scope_reason | grep -q "bank.go" && [ "$(q rb3 .data.findings[0].id)" = f1 ]'
+check "...and the full round still leaves the changes made on main out of the diff" \
+  'grep -q "Review this change" "$W/log-rb3/codex.1.prompt" && ! grep -q "upstream work" "$W/log-rb3/codex.1.prompt"'
+
+# The fix is amended into the reviewed commit, and the range spelt by SHA.
+fixture amend
+git checkout -q -b topic && g commit -qam "the change"
+MOCK_CODEX_REVIEW=$(answer "$P0") run am1 --diff "main..$(git rev-parse HEAD)" --reviewers codex
+cp "$OUT/am1.json" "$W/am1.json"
+printf '// fixed\n' >> bank.go && g commit -q --amend -am "the change, fixed"
+MOCK_REVIEW_LOG="$W/log-am2" run am2 --diff "main..$(git rev-parse HEAD)" --prior "$W/am1.json"
+check "an amended commit spelt by its new SHA: round 2, delta of the fix alone" \
+  '[ "$(rc am2)" = 0 ] && [ "$(q am2 .meta.round)" = 2 ] && grep -q "// fixed" "$W/log-am2/codex.1.prompt" && ! grep -q "Ledger records" "$W/log-am2/codex.1.prompt"'
 
 fixture failed
 python3 -c 'print("\n".join("line %d" % i for i in range(40000)))' > big.txt
