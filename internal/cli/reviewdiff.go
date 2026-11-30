@@ -247,14 +247,21 @@ func runDiffReview(cmd *cobra.Command, args []string, o diffReview) error {
 		// round reviewed. Two working-tree rounds from one start are one review.
 		bothWorkingTree := spec.To == "" && !strings.Contains(prior.Meta.Base, "..")
 		if prior.Meta.Base != o.diff && !bothWorkingTree {
+			// Either tree will do: the round's own, or the last complete
+			// round's, which is where the delta starts when a reviewer missed it.
 			end := cmp.Or(spec.To, "HEAD") // a working-tree diff ends at HEAD
-			if in, err := repo.RangeHasTree(ctx, spec.From, end, prior.Meta.Snapshot); err != nil {
-				return usage("--prior %s: %s", o.prior, err)
-			} else if !in {
-				return usage("--prior %s reviewed --diff %q, and no commit in --diff %q has the tree it reviewed (%s), so this is "+
-					"not the same change moved on; end --diff at a commit that contains what that round reviewed (a round "+
-					"on uncommitted work can be followed only by the working tree), or start again at round 1",
-					o.prior, prior.Meta.Base, o.diff, short(prior.Meta.Snapshot))
+			in := false
+			for _, tree := range []*string{&prior.Meta.Snapshot, prior.Meta.Baseline} {
+				if tree != nil && !in {
+					if in, err = repo.RangeHasTree(ctx, spec.From, end, *tree); err != nil {
+						return usage("--prior %s: %s", o.prior, err)
+					}
+				}
+			}
+			if !in {
+				return usage("--prior %s reviewed --diff %q, and no commit under %s has the exact tree that round reviewed "+
+					"(%s), so this is not the same change moved on; commit what it reviewed and build on that commit, "+
+					"or start again at round 1", o.prior, prior.Meta.Base, end, short(prior.Meta.Snapshot))
 			}
 		}
 	}

@@ -145,15 +145,26 @@ func TestRangeHasTreeFindsTheReviewedCommit(t *testing.T) {
 	writeT(t, dir, "bank.go", "package bank\n\nfunc Transfer() { _ = 2 }\n")
 	gitT(t, dir, "commit", "-qam", "the fix")
 	fix := gitT(t, dir, "rev-parse", "HEAD")
+	// A range that rolls back: main moved on past B, and A..B reviewed the
+	// undoing of that. The fix on B must still count as B moved on.
+	gitT(t, dir, "checkout", "-q", "-b", "later", fix+"^")
+	writeT(t, dir, "later.go", "package bank\n")
+	gitT(t, dir, "add", "later.go")
+	gitT(t, dir, "commit", "-qm", "later")
+	later := gitT(t, dir, "rev-parse", "HEAD")
+	gitT(t, dir, "checkout", "-q", "--orphan", "unrelated")
+	gitT(t, dir, "commit", "-qm", "unrelated")
+	unrelated := gitT(t, dir, "rev-parse", "HEAD")
 	repo, _ := OpenRepo(ctx, dir)
 
 	for _, c := range []struct {
 		from, to, tree string
 		want           bool
 	}{
-		{base, fix, reviewed, true},                                   // B is inside A..C
-		{fix + "^", fix, reviewed, false},                             // a start past B leaves it out
-		{base, fix, gitT(t, dir, "rev-parse", base+"^{tree}"), false}, // the start itself is not in the range
+		{base, fix, reviewed, true},       // B is inside A..C
+		{later, fix, reviewed, true},      // a rollback range: B is the merge base, still B moved on
+		{base, base, reviewed, false},     // B is not there yet
+		{unrelated, fix, reviewed, false}, // no common history: not one change
 	} {
 		if got, err := repo.RangeHasTree(ctx, c.from, c.to, c.tree); err != nil || got != c.want {
 			t.Errorf("RangeHasTree(%.7s..%.7s, %.7s) = %v, %v; want %v", c.from, c.to, c.tree, got, err, c.want)
@@ -179,6 +190,32 @@ func TestChangedPathsReadsAwkwardNames(t *testing.T) {
 	want := []FileChange{{"M", "bank.go"}, {"A", "qa out\tlog.txt"}}
 	if len(got) != len(want) || got[0] != want[0] || got[1] != want[1] {
 		t.Errorf("ChangedPaths = %q; want %q", got, want)
+	}
+}
+
+// A repository's diff.ignoreSubmodules must not hide a submodule bump from
+// reviewers: the round would see an empty delta and could SHIP unseen.
+func TestDiffsSeeASubmoduleBumpWhateverTheConfig(t *testing.T) {
+	ctx := context.Background()
+	dir := newRepoT(t)
+	head := gitT(t, dir, "rev-parse", "HEAD")
+	gitT(t, dir, "config", "diff.ignoreSubmodules", "all")
+	gitT(t, dir, "update-index", "--add", "--cacheinfo", "160000,"+head+",sub")
+	gitT(t, dir, "commit", "-qm", "add sub")
+	before := gitT(t, dir, "rev-parse", "HEAD^{tree}")
+	gitT(t, dir, "update-index", "--cacheinfo", "160000,"+gitT(t, dir, "rev-parse", "HEAD")+",sub")
+	gitT(t, dir, "commit", "-qm", "bump sub")
+	after := gitT(t, dir, "rev-parse", "HEAD^{tree}")
+	repo, _ := OpenRepo(ctx, dir)
+
+	if d, err := repo.Diff(ctx, before, after, 3); err != nil || !strings.Contains(d, "Subproject commit") {
+		t.Errorf("Diff = %q, %v; want the submodule bump", d, err)
+	}
+	if d, err := repo.Delta(ctx, before, after); err != nil || len(d["sub"]) == 0 {
+		t.Errorf("Delta = %v, %v; want a hunk for sub", d, err)
+	}
+	if cs, err := repo.ChangedPaths(ctx, before, after); err != nil || len(cs) != 1 || cs[0].Path != "sub" {
+		t.Errorf("ChangedPaths = %v, %v; want sub", cs, err)
 	}
 }
 

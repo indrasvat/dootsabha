@@ -145,6 +145,8 @@ check "diff over the cap: message states the size" 'grep -Eq "the diff is [0-9]+
 
 # Usage errors that protect the loop.
 fixture usage
+# Fixtures built in the same second get the same base commit; this one must not.
+git -c user.name=t -c user.email=t@t commit -q --allow-empty -m "usage's own history"
 run lineage --diff HEAD --prior "$W/r1.json"
 check "--prior from another repository: exit 2, the base moved" '[ "$(rc lineage)" = 2 ] && grep -q "the base moved" "$OUT/lineage.err"'
 git stash -q
@@ -237,6 +239,22 @@ jq '.meta.snapshot = "0000000000000000000000000000000000000000"' "$W/range-r1.js
 run range-pruned --diff "main..$C" --prior "$W/pruned.json"
 check "a respelt range on a pruned prior says pruned, not \"not the same change\"" \
   '[ "$(rc range-pruned)" = 2 ] && grep -q "pruned, or another clone" "$OUT/range-pruned.err"'
+
+# A round a reviewer missed, on uncommitted work, then the fix committed: the
+# range follows from the last complete round's baseline, not that round's tree.
+fixture follow
+git checkout -q -b topic && git -c user.name=t -c user.email=t@t commit -qam "B"
+run fo1 --diff "main..$(git rev-parse HEAD)" --reviewers codex,grok
+cp "$OUT/fo1.json" "$W/fo1.json"
+printf '// wip\n' >> bank.go
+MOCK_GROK_FAIL=1 run fo2 --diff main --prior "$W/fo1.json"
+cp "$OUT/fo2.json" "$W/fo2.json"
+printf '// final\n' >> bank.go && git -c user.name=t -c user.email=t@t commit -qam "C"
+MOCK_REVIEW_LOG="$W/log-fo3" run fo3 --diff "main..$(git rev-parse HEAD)" --prior "$W/fo2.json"
+check "after an incomplete round on uncommitted work, the committed fix follows: exit 0, round 3" \
+  '[ "$(rc fo2)" = 5 ] && [ "$(rc fo3)" = 0 ] && [ "$(q fo3 .meta.round)" = 3 ]'
+check "...and grok, who missed round 2, is shown everything since round 1" \
+  'grep -q "// wip" "$W/log-fo3/grok.1.prompt" && grep -q "// final" "$W/log-fo3/grok.1.prompt"'
 
 fixture failed
 python3 -c 'print("\n".join("line %d" % i for i in range(40000)))' > big.txt

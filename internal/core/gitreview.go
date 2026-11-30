@@ -183,13 +183,21 @@ func (r *Repo) commit(ctx context.Context, rev string) (string, error) {
 	return strings.TrimSpace(out), nil
 }
 
+// These override a repository's diff.ignoreSubmodules and diff.submodule:
+// either could empty a submodule bump out of the change reviewers see, so a
+// round could pass on what nobody looked at.
+const (
+	allSubmodules  = "--ignore-submodules=none"
+	submoduleShort = "--submodule=short"
+)
+
 // Diff returns `git diff from to` with the given context lines. from and to are
 // any tree-ish: commits or snapshot trees.
 //
 // Renames are off: a renamed file is a deletion plus an addition, so a finding
 // on the old path counts as touched rather than following a guessed rename.
 func (r *Repo) Diff(ctx context.Context, from, to string, unified int) (string, error) {
-	return r.git(ctx, nil, "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames",
+	return r.git(ctx, nil, "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", allSubmodules, submoduleShort,
 		fmt.Sprintf("-U%d", unified), from, to, "--")
 }
 
@@ -197,7 +205,7 @@ func (r *Repo) Diff(ctx context.Context, from, to string, unified int) (string, 
 // one file at a time so no path is ever parsed out of patch text (quoting,
 // tabs and a "+++" line inside a hunk all fooled that).
 func (r *Repo) Delta(ctx context.Context, from, to string) (Delta, error) {
-	out, err := r.git(ctx, nil, "diff", "--no-renames", "--name-only", "-z", from, to, "--")
+	out, err := r.git(ctx, nil, "diff", "--no-renames", allSubmodules, "--name-only", "-z", from, to, "--")
 	if err != nil {
 		return nil, err
 	}
@@ -206,7 +214,7 @@ func (r *Repo) Delta(ctx context.Context, from, to string) (Delta, error) {
 		if file == "" {
 			continue
 		}
-		patch, err := r.git(ctx, nil, "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames",
+		patch, err := r.git(ctx, nil, "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", allSubmodules, submoduleShort,
 			"-U0", from, to, "--", file)
 		if err != nil {
 			return nil, err
@@ -342,13 +350,26 @@ func digestPath(b *strings.Builder, path string, depth int) error {
 	return nil
 }
 
-// RangeHasTree reports whether tree is the tree of a commit reachable from to
-// but not from from: whether a change already reviewed as that tree is now
-// history inside the range.
+// RangeHasTree reports whether tree is the tree of a commit between the merge
+// base of from and to, inclusive, and to: whether a change already reviewed as
+// that tree is now history under to. from and to are resolved revisions.
+//
+// It walks from the merge base, not from from: a range that rolls back (to an
+// ancestor of from) has no commits in from..to at all.
 func (r *Repo) RangeHasTree(ctx context.Context, from, to, tree string) (bool, error) {
+	res, err := r.run(ctx, nil, true, "merge-base", from, to)
+	switch {
+	case err != nil:
+		return false, fmt.Errorf("git merge-base: %w", err)
+	case res.ExitCode == 1:
+		return false, nil // no common history: not one change
+	case res.ExitCode != 0:
+		return false, fmt.Errorf("git merge-base: %s", strings.TrimSpace(string(res.Stderr)))
+	}
+	base := strings.TrimSpace(string(res.Stdout))
 	// Each commit prints as "commit <sha>" then its tree; a tree never
 	// equals a commit's sha, so the header lines cannot match.
-	out, err := r.git(ctx, nil, "rev-list", "--format=%T", "--end-of-options", from+".."+to, "--")
+	out, err := r.git(ctx, nil, "rev-list", "--format=%T", to, "--not", base+"^@", "--")
 	if err != nil {
 		return false, err
 	}
@@ -363,7 +384,7 @@ type FileChange struct {
 
 // ChangedPaths lists the paths that differ between two tree-ish.
 func (r *Repo) ChangedPaths(ctx context.Context, from, to string) ([]FileChange, error) {
-	out, err := r.git(ctx, nil, "diff", "--no-renames", "--name-status", "-z", from, to, "--")
+	out, err := r.git(ctx, nil, "diff", "--no-renames", allSubmodules, "--name-status", "-z", from, to, "--")
 	if err != nil {
 		return nil, err
 	}

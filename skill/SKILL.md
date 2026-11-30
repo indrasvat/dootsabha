@@ -94,8 +94,8 @@ dootsabha review --diff main --prior "$R/r1.json" --json > "$R/r2.json"
 - Keep the start of `--diff` every round. If its base moves (you rebased, `main`
   advanced), dootsabha exits 2: start again at round 1. The end may move on: after
   a round on `A..B`, commit the fix as `C` and pass `--diff A..C`; that round sees
-  only `B..C`. Reviewers, `--fail-on` and the brief carry over unless you pass
-  them again.
+  only `B..C` when every reviewer completed the `A..B` round. Reviewers,
+  `--fail-on` and the brief carry over unless you pass them again.
 - A round where a reviewer failed doesn't count as coverage: the next round
   reviews everything since the last complete round, not only your fix.
 - Findings are a union, so two reviewers' copies of one bug are two ids. One fix
