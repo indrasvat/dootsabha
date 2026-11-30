@@ -301,6 +301,23 @@ func TestScratchReadsARepositoryWhosePathHoldsTheListSeparator(t *testing.T) {
 	}
 }
 
+func TestCQuoteRoundTripsEveryByte(t *testing.T) {
+	var all []byte
+	for c := range 256 {
+		all = append(all, byte(c))
+	}
+	for _, s := range []string{string(all), "/tmp/a\tb\xffc", `with "quotes" and \ slashes`, "plain/path"} {
+		got, err := cUnquote(cQuote(s))
+		if err != nil || got != s {
+			t.Errorf("cUnquote(cQuote(%q)) = %q, %v", s, got, err)
+		}
+	}
+	// git's own quoting of a tab and a raw 0xff byte, as count-objects prints it.
+	if got, err := cUnquote("\"/a\\tb\xff\""); err != nil || got != "/a\tb\xff" {
+		t.Errorf("cUnquote kept %q, %v; want the raw 0xff byte", got, err)
+	}
+}
+
 func TestCheckoutForReviewFollowsRelativeAndQuotedAlternates(t *testing.T) {
 	ctx := context.Background()
 	isolateGitEnv(t)
@@ -310,6 +327,7 @@ func TestCheckoutForReviewFollowsRelativeAndQuotedAlternates(t *testing.T) {
 	}{
 		{"relative", "src", func(caller, objects string) string { rel, _ := filepath.Rel(caller, objects); return rel }},
 		{"C-quoted", "src" + string(os.PathListSeparator) + "x", func(_, objects string) string { return `"` + objects + `"` }},
+		{"newline", "src\nx", func(_, objects string) string { return cQuote(objects) }},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			root := t.TempDir()

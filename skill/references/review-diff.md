@@ -90,7 +90,8 @@ and states the size. Narrow `--diff`, or review in parts.
 | `dismissed` | `--dismiss` | no, in every later round |
 
 Votes combine as: any `still_open` wins, then `closed` (subject to the 10-line
-check), then `unverified`. A closed or dismissed finding is never re-asked. A
+check), then `unverified`. A dismissed finding is never re-asked; a closed one is
+re-asked (as `unverified`) when a later change comes within 10 lines of it. A
 fix made far from the finding (another file, a caller) cannot close it: dismiss
 it with the reason. Carried findings keep their line numbers current: each round
 moves them through the change since the last.

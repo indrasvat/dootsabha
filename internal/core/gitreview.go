@@ -484,7 +484,14 @@ func (r *Repo) CheckoutForReview(ctx context.Context, path, commit string) (*Rep
 		return fail(err)
 	}
 	alt := filepath.Join(path, ".git", "objects", "info", "alternates")
-	if err := os.WriteFile(alt, []byte(strings.Join(stores, "\n")+"\n"), 0o600); err != nil {
+	lines := make([]string, len(stores))
+	for i, s := range stores {
+		lines[i] = s
+		if strings.ContainsAny(s, "\n\"\\") { // git reads a quoted line C-style
+			lines[i] = cQuote(s)
+		}
+	}
+	if err := os.WriteFile(alt, []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
 		return fail(err)
 	}
 	// LFS files stay pointers: the borrowed store has no LFS objects to fetch.
@@ -494,11 +501,9 @@ func (r *Repo) CheckoutForReview(ctx context.Context, path, commit string) (*Rep
 	return rc, nil
 }
 
-// objectStores lists where this repository's objects live: its object
-// directory (GIT_OBJECT_DIRECTORY when set) and every alternate store, as git
-// itself resolved them (`count-objects -v`): an exported
-// GIT_ALTERNATE_OBJECT_DIRECTORIES entry that is relative or C-quoted, and
-// the alternates the object directory lists, all come back absolute.
+// objectStores returns the primary object store and every alternate as git
+// resolved it (count-objects -v): exported entries, relative or quoted, and
+// objects/info/alternates alike.
 func (r *Repo) objectStores(ctx context.Context) ([]string, error) {
 	objects, err := r.git(ctx, nil, "rev-parse", "--path-format=absolute", "--git-path", "objects")
 	if err != nil {
@@ -515,7 +520,7 @@ func (r *Repo) objectStores(ctx context.Context) ([]string, error) {
 			continue
 		}
 		if strings.HasPrefix(alt, `"`) { // git C-quotes an awkward path
-			if alt, err = strconv.Unquote(alt); err != nil {
+			if alt, err = cUnquote(alt); err != nil {
 				return nil, fmt.Errorf("alternate store %s: %w", line, err)
 			}
 		}
@@ -558,6 +563,41 @@ func (r *Repo) Index(ctx context.Context) (map[string]string, error) {
 		}
 	}
 	return entries, nil
+}
+
+// cUnquote reverses git's C quoting byte for byte: unlike strconv.Unquote it
+// keeps bytes that are not UTF-8 as they are.
+func cUnquote(s string) (string, error) {
+	if len(s) < 2 || s[0] != '"' || s[len(s)-1] != '"' {
+		return "", fmt.Errorf("not a quoted path: %s", s)
+	}
+	s = s[1 : len(s)-1]
+	esc := map[byte]byte{'a': '\a', 'b': '\b', 'f': '\f', 'n': '\n', 'r': '\r', 't': '\t', 'v': '\v', '\\': '\\', '"': '"'}
+	b := make([]byte, 0, len(s))
+	for i := 0; i < len(s); i++ {
+		if s[i] != '\\' {
+			b = append(b, s[i])
+			continue
+		}
+		if i+1 >= len(s) {
+			return "", fmt.Errorf("quoted path ends in a backslash: %s", s)
+		}
+		if c, ok := esc[s[i+1]]; ok {
+			b = append(b, c)
+			i++
+			continue
+		}
+		if i+4 > len(s) {
+			return "", fmt.Errorf("bad escape in quoted path: %s", s)
+		}
+		n, err := strconv.ParseUint(s[i+1:i+4], 8, 8)
+		if err != nil {
+			return "", fmt.Errorf("bad escape in quoted path: %s", s)
+		}
+		b = append(b, byte(n))
+		i += 3
+	}
+	return string(b), nil
 }
 
 // cQuote quotes s the way git reads a quoted path: backslash before a quote

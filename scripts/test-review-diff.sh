@@ -489,6 +489,31 @@ CLOSE1='{"id":"f1","status":"closed","evidence":"ledger.go:5"}'
 MOCK_CODEX_REVIEW=$(answer "" "$CLOSE1") MOCK_GROK_REVIEW=$(answer "" "$CLOSE1") run h4 --diff main --prior "$W/h3.json"
 check "...and a complete round confirms a kept fix: closed, SHIP" '[ "$(q h4 .data.findings[0].status)" = closed ] && [ "$(q h4 .data.verdict)" = SHIP ]'
 
+# A fix confirmed by a complete round, then reverted: the close is asked again (#48 review).
+fixture revert
+MOCK_CODEX_REVIEW=$(answer "$P1") run rv1 --diff main --reviewers codex,grok
+cp "$OUT/rv1.json" "$W/rv1.json"
+printf '\n// guarded\n' >> ledger.go
+MOCK_CODEX_REVIEW=$(answer "" "$CLOSE1") MOCK_GROK_REVIEW=$(answer "" "$CLOSE1") run rv2 --diff main --prior "$W/rv1.json"
+cp "$OUT/rv2.json" "$W/rv2.json"
+printf 'package bank\n\n// Ledger records transfers.\nvar Entries []int\n' > ledger.go
+MOCK_REVIEW_LOG="$W/log-rv3" run rv3 --diff main --prior "$W/rv2.json"
+check "a confirmed fix reverted later: the close is asked again and, with no vote, blocks" \
+  '[ "$(q rv2 .data.findings[0].status)" = closed ] && grep -q "f1 \[P1\]" "$W/log-rv3/codex.1.prompt" && [ "$(q rv3 .data.findings[0].status)" = still_open ] && [ "$(q rv3 .data.verdict)" = FIX ]'
+# A held confirmation whose own round fails stays unverified, and is asked again.
+fixture rehold
+MOCK_CODEX_REVIEW=$(answer "$P1") run rh1 --diff main --reviewers codex,grok
+cp "$OUT/rh1.json" "$W/rh1.json"
+printf '\n// guarded\n' >> ledger.go
+UNV='{"id":"f1","status":"unverified","evidence":"cannot tell"}'
+MOCK_CODEX_REVIEW=$(answer "" "$UNV") MOCK_GROK_REVIEW=$(answer "" "$UNV") run rh2 --diff main --prior "$W/rh1.json"
+cp "$OUT/rh2.json" "$W/rh2.json"
+MOCK_CODEX_FAIL=1 MOCK_GROK_FAIL=1 run rh3 --diff main --prior "$W/rh2.json"
+cp "$OUT/rh3.json" "$W/rh3.json"
+MOCK_CODEX_REVIEW=$(answer "" "$CLOSE1") MOCK_GROK_REVIEW=$(answer "" "$CLOSE1") run rh4 --diff main --prior "$W/rh3.json"
+check "an unverified finding whose re-check round fails stays unverified, and a later complete round closes it" \
+  '[ "$(q rh3 .data.findings[0].status)" = unverified ] && [ "$(q rh4 .data.findings[0].status)" = closed ] && [ "$(q rh4 .data.verdict)" = SHIP ]'
+
 # A range review whose stdout reader is gone dies by SIGPIPE (#52).
 fixture pipe
 git checkout -q -b topic && g commit -qam "the change" && git checkout -q main
