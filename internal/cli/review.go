@@ -59,8 +59,10 @@ change and return findings as data; dootsabha computes the verdict (SHIP, FIX or
 INCOMPLETE). --diff works like git diff: a revision compares the working tree
 (untracked files included), A..B and A...B compare commits. Round 2 onwards:
 --prior <round result> re-checks only the fix against the findings still open.
-Every round keeps --diff's start; a range's end may move on to the fix commit
-(round 1 on A..B, round 2 on A..C once fix C is committed on B).
+A range is reviewed in a temporary checkout of its end, so your own checkout
+never has to match it. Between rounds --diff may move on: a fix committed on
+top (A..B, then A..HEAD), an amend, or a rebase onto a newer start; .meta.scope
+says whether reviewers saw the whole change or only what changed since.
 
 review <prompt>: one agent produces output, another reviews it.
 

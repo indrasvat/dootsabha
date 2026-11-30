@@ -39,9 +39,10 @@ dootsabha review --diff main --brief "$R/brief.md" --json --progress-file "$R/r1
 ```
 
 - **`--diff` works like `git diff`.** `main` reviews the working tree against
-  `main`, staged, unstaged and untracked files included. `main...HEAD` reviews
-  committed work only, and needs a clean checkout of `HEAD` (reviewers read files
-  from the checkout).
+  `main`, staged, unstaged and untracked files included. `main..HEAD` reviews
+  commits only: dootsabha checks the range's end out in a throwaway repository and
+  reviewers read that, so your checkout, its untracked files and edits you make
+  while it runs don't matter.
 - **Write a brief** (`--brief FILE`): what the change is meant to do and where a
   bug would hurt. Without one, reviewers give generic findings.
 - **Defaults:** reviewers `codex,grok` (`--reviewers` to change), blocking at
@@ -50,7 +51,9 @@ dootsabha review --diff main --brief "$R/brief.md" --json --progress-file "$R/r1
   read-only, and agy in an empty scratch directory. dootsabha also compares the
   working tree and `.git` (HEAD, index, config, hooks) before and after: a change
   sets `.meta.tree_changed: true`, exits 5, and the verdict is never `SHIP`.
-  Don't edit the tree while a review runs: your own edits trip the same check.
+  With a working-tree diff, don't edit while it runs (your edits trip it too). A
+  range review lets you keep working and lists files changed meanwhile in
+  `.meta.checkout_changed`: any you didn't edit, a reviewer did.
 - **Keep result, brief and progress files out of the working tree.** dootsabha
   exits 2 if one is inside it (it would become part of the change); the git dir
   above is ignored by git.
@@ -72,38 +75,39 @@ jq -r '.data.findings[] | select(.status=="open" or .status=="still_open") | "\(
 
 ## 3. Re-check fixes: `--prior`
 
-Fix the findings (commit or not; with an `A..B` range, commit them), then pass
-the last round's result:
+Fix the findings, then rerun the **same command** with the last result:
 
 ```bash
-dootsabha review --diff main --prior "$R/r1.json" --json > "$R/r2.json"
+dootsabha review --diff main --prior "$R/r1.json" --json > "$R/r2.json"        # working tree
+dootsabha review --diff main..HEAD --prior "$R/r1.json" --json > "$R/r2.json"  # commits only: commit the fix first
 ```
 
-- Reviewers see **only the fix since that round** and the findings still open.
-  Each comes back `closed`, `still_open` or `unverified`. A `closed` counts only
-  if your fix changed lines within 10 lines of the finding (or deleted its file);
-  a finding nobody mentions stays `still_open`.
-- A new finding blocks only if it is on a line the fix touched. Anything else
-  goes to `.data.out_of_scope[]` and never blocks. So rounds converge.
-- **Reject a false positive, or record a fix made elsewhere** (another file):
-  `--dismiss f3="callers already validate amt"` (repeatable). It stays dismissed
-  in later rounds and never blocks.
-- One reviewer's `still_open` outranks another's `closed`. Read `.votes[].evidence`:
-  when a vote cites code that no longer exists, check the line yourself and
-  dismiss with the reason, rather than running another round.
-- Keep the start of `--diff` every round. If its base moves (you rebased, `main`
-  advanced), dootsabha exits 2: start again at round 1. The end may move on: after
-  a round on `A..B`, commit the fix as `C` and pass `--diff A..C`; that round sees
-  only `B..C` when every reviewer completed the `A..B` round and none was added
-  since. Reviewers,
-  `--fail-on` and the brief carry over unless you pass them again.
-- A round where a reviewer failed doesn't count as coverage: the next round
-  reviews everything since the last complete round, not only your fix.
-- Findings are a union, so two reviewers' copies of one bug are two ids. One fix
-  usually closes both; a copy left open can be dismissed as `="duplicate of f1"`.
-- **Past `--max-rounds`** dootsabha exits 2 with `.meta.stopped: "round_cap"`
-  and calls no agent. Every run counts, a dismiss-only round included. Stop
-  reviewing; fix the remaining P0/P1 or record them.
+- **The change may move between rounds**: fix commits on top, an amend, a
+  squash, a rebase onto a newer `main`. End a range at `HEAD`, not a SHA.
+- **`.meta.scope`** says what reviewers saw: `delta` (only what changed since the
+  last round every reviewer completed) or `full`, and `.meta.scope_reason` why.
+  After a rebase, a delta skips how your change meets `main`'s new work; when
+  that matters, start a fresh round 1.
+- Each open finding comes back `closed`, `still_open` or `unverified`. `closed`
+  counts only if your fix changed lines within 10 lines of it (or deleted its
+  file); one reviewer's `still_open` outranks another's `closed`, and a finding
+  nobody mentions stays `still_open`.
+- A new finding blocks only on a line the fix touched; the rest go to
+  `.data.out_of_scope[]` and never block.
+- **Reject a false positive or a duplicate, or record a fix made elsewhere**:
+  `--dismiss f3="callers already validate amt"` (repeatable; it sticks). When a
+  vote's `.votes[].evidence` cites code that no longer exists, check the line and
+  dismiss, rather than run another round.
+- Reviewers, `--fail-on` and the brief carry over unless you pass them again.
+- **Exit 2 says what to run instead**: a `--prior` from another change, a rerun
+  that would review nothing, or past `--max-rounds` (`.meta.stopped:
+  "round_cap"`; every run counts). At the cap, stop: fix the remaining P0/P1 or
+  record them.
+- **Exit 5 with `.meta.tree_changed`**: something changed files during the run.
+  Check `git status`, undo what you didn't write, rerun the same command.
+- **Needs dootsabha v0.14.0+** (`dootsabha --version`); older builds refuse these
+  flows with exit 2. Upgrade (`curl -fsSL https://dootsabha.pages.dev/install.sh | sh`);
+  never fall back to `review "<prompt>"`: it has no verdict and no rounds.
 
 Field-by-field detail, the status rules and the JSON shape:
 [references/review-diff.md](references/review-diff.md).

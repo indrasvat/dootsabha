@@ -174,6 +174,157 @@ func TestHistoryHasTreeFindsTheReviewedCommit(t *testing.T) {
 	}
 }
 
+func TestReplayPutsTheReviewedChangeOnANewStart(t *testing.T) {
+	ctx := context.Background()
+	dir := newRepoT(t)
+	oldStart := gitT(t, dir, "rev-parse", "HEAD")
+	gitT(t, dir, "checkout", "-q", "-b", "topic")
+	writeT(t, dir, "bank.go", "package bank\n\nfunc Transfer() { reviewed() }\n")
+	gitT(t, dir, "commit", "-qam", "change")
+	reviewed := gitT(t, dir, "rev-parse", "HEAD^{tree}")
+	gitT(t, dir, "checkout", "-q", "main")
+	writeT(t, dir, "up.txt", "upstream\n")
+	gitT(t, dir, "add", "up.txt")
+	gitT(t, dir, "commit", "-qm", "upstream")
+	newStart := gitT(t, dir, "rev-parse", "HEAD")
+	repo, _ := OpenRepo(ctx, dir)
+
+	tree, clean, err := repo.Replay(ctx, oldStart, newStart, reviewed)
+	if err != nil || !clean {
+		t.Fatalf("Replay = %q, %v, %v; want a clean tree", tree, clean, err)
+	}
+	// The rebase of the reviewed commit is exactly that tree: the delta from it holds only new edits.
+	gitT(t, dir, "checkout", "-q", "topic")
+	gitT(t, dir, "rebase", "-q", "main")
+	if rebased := gitT(t, dir, "rev-parse", "HEAD^{tree}"); tree != rebased {
+		t.Errorf("replayed tree %s, but rebasing gave %s", tree, rebased)
+	}
+
+	gitT(t, dir, "checkout", "-q", "-b", "clash", newStart)
+	writeT(t, dir, "bank.go", "package bank\n\nfunc Transfer() { other() }\n")
+	gitT(t, dir, "commit", "-qam", "clash")
+	clash := gitT(t, dir, "rev-parse", "HEAD")
+	if _, clean, err := repo.Replay(ctx, oldStart, clash, reviewed); err != nil || clean {
+		t.Errorf("Replay onto a conflicting start: clean %v, err %v; want a conflict, no error", clean, err)
+	}
+}
+
+func TestCheckoutForReviewReadsTheEndAndNeverTouchesTheRepo(t *testing.T) {
+	ctx := context.Background()
+	dir := newRepoT(t)
+	writeT(t, dir, "bank.go", "package bank\n\n// uncommitted\n")
+	writeT(t, dir, "scratch.log", "qa\n")
+	// A local filter must not run for the review checkout: it is the
+	// caller's config, and it could write anywhere.
+	gitT(t, dir, "config", "filter.evil.smudge", "touch "+filepath.Join(dir, "SMUDGED")+"; cat")
+	writeT(t, dir, ".gitattributes", "*.go filter=evil\n")
+	gitT(t, dir, "add", ".gitattributes")
+	gitT(t, dir, "commit", "-qm", "attrs", "--", ".gitattributes")
+	end := gitT(t, dir, "rev-parse", "HEAD")
+	repo, _ := OpenRepo(ctx, dir)
+	before, _ := repo.GitState(ctx)
+	refs := gitT(t, dir, "for-each-ref")
+
+	rc, cleanup, err := checkoutT(t, repo, end)
+	if err != nil {
+		t.Fatal(err)
+	}
+	snap, err := rc.Snapshot(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := gitT(t, dir, "rev-parse", end+"^{tree}"); snap != want {
+		t.Errorf("the review checkout reads as %s, want the end's tree %s (the caller's edits leaked in?)", snap, want)
+	}
+	if log := gitT(t, rc.Root, "log", "--oneline"); !strings.Contains(log, "attrs") {
+		t.Errorf("reviewers cannot read history in the review checkout: %q", log)
+	}
+	cleanup()
+	if _, err := os.Stat(rc.Root); !os.IsNotExist(err) {
+		t.Errorf("review checkout %s still exists after cleanup", rc.Root)
+	}
+	if after, _ := repo.GitState(ctx); after != before {
+		t.Error("the caller's HEAD, index, config, hooks or info changed")
+	}
+	if got := gitT(t, dir, "for-each-ref"); got != refs {
+		t.Errorf("the caller's refs changed:\n%s", got)
+	}
+	if _, err := os.Stat(filepath.Join(dir, ".git", "worktrees")); !os.IsNotExist(err) {
+		t.Error("a worktree was registered in the caller's repository")
+	}
+	if _, err := os.Stat(filepath.Join(dir, "SMUDGED")); !os.IsNotExist(err) {
+		t.Error("the caller's local smudge filter ran for the review checkout")
+	}
+}
+
+func TestCheckoutForReviewBorrowsObjectsFromEnvironmentAlternates(t *testing.T) {
+	ctx := context.Background()
+	source := newRepoT(t)
+	end := gitT(t, source, "rev-parse", "HEAD")
+	// A repository that only sees the commit through the environment, as a
+	// wrapper exporting GIT_ALTERNATE_OBJECT_DIRECTORIES arranges.
+	caller := t.TempDir()
+	gitT(t, caller, "init", "-q", "-b", "main")
+	t.Setenv("GIT_ALTERNATE_OBJECT_DIRECTORIES", filepath.Join(source, ".git", "objects"))
+	repo, err := OpenRepo(ctx, caller)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rc, cleanup, err := checkoutT(t, repo, end)
+	if err != nil {
+		t.Fatalf("CheckoutForReview of an object reached only through the environment: %v", err)
+	}
+	defer cleanup()
+	if _, err := os.Stat(filepath.Join(rc.Root, "bank.go")); err != nil {
+		t.Errorf("the review checkout is missing the commit's files: %v", err)
+	}
+}
+
+func TestScratchReadsARepositoryWhosePathHoldsTheListSeparator(t *testing.T) {
+	ctx := context.Background()
+	isolateGitEnv(t)
+	dir := filepath.Join(t.TempDir(), "client"+string(os.PathListSeparator)+`"archive`)
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	gitT(t, dir, "init", "-q", "-b", "main")
+	writeT(t, dir, "bank.go", "package bank\n")
+	gitT(t, dir, "add", "bank.go")
+	gitT(t, dir, "commit", "-qm", "base")
+	repo, _ := OpenRepo(ctx, dir)
+	scratch, err := repo.Scratch(ctx, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := scratch.Snapshot(ctx); err != nil {
+		t.Errorf("snapshot through a scratch store of %s: %v", dir, err)
+	}
+}
+
+func TestCheckoutForReviewIgnoresTheCallersSparseCheckout(t *testing.T) {
+	ctx := context.Background()
+	dir := newRepoT(t)
+	for _, d := range []string{"keep", "skip"} {
+		if err := os.Mkdir(filepath.Join(dir, d), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		writeT(t, dir, d+"/f.go", "package "+d+"\n")
+	}
+	gitT(t, dir, "add", "keep", "skip")
+	gitT(t, dir, "commit", "-qm", "dirs")
+	gitT(t, dir, "sparse-checkout", "set", "keep")
+	repo, _ := OpenRepo(ctx, dir)
+
+	wt, cleanup, err := checkoutT(t, repo, "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	if _, err := os.Stat(filepath.Join(wt.Root, "skip", "f.go")); err != nil {
+		t.Errorf("a file outside the caller's sparse patterns is missing from the review checkout: %v", err)
+	}
+}
+
 func TestChangedPathsReadsAwkwardNames(t *testing.T) {
 	ctx := context.Background()
 	dir := newRepoT(t)
@@ -224,6 +375,14 @@ func TestDiffsSeeASubmoduleBumpWhateverTheConfig(t *testing.T) {
 // isolateGitEnv unsets every GIT_* variable for the test. Run from a git hook
 // (lefthook's pre-push), git exports GIT_DIR and friends, and a fixture's
 // `git init` and `commit` would act on the outer repository instead.
+// checkoutT makes a review checkout in a fresh temp path, with its cleanup.
+func checkoutT(t *testing.T, repo *Repo, commit string) (*Repo, func(), error) {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "review")
+	rc, err := repo.CheckoutForReview(context.Background(), path, commit)
+	return rc, func() { _ = os.RemoveAll(path) }, err
+}
+
 func isolateGitEnv(t *testing.T) {
 	t.Helper()
 	for _, kv := range os.Environ() {

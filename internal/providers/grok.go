@@ -133,7 +133,11 @@ func (p *GrokProvider) Invoke(ctx context.Context, prompt string, opts InvokeOpt
 	if opts.ReadOnly {
 		runOpts = append(runOpts, core.WithReapGroup())
 	}
-	res, err := p.runner.Run(ctx, pc.Binary, args, runOpts...)
+	binary, runOpts, err := inReviewDir(pc.Binary, opts, runOpts)
+	if err != nil {
+		return nil, fmt.Errorf("grok invoke: %w", err)
+	}
+	res, err := p.runner.Run(ctx, binary, args, runOpts...)
 	if err != nil {
 		return nil, fmt.Errorf("grok invoke: %w", err)
 	}

@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"slices"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -93,6 +94,23 @@ func RunOptionsOf(opts []RunOption) (dir string, stdin []byte) {
 func WithEnv(env []string) RunOption {
 	return func(c *runConfig) {
 		c.env = env
+	}
+}
+
+// GitLocationVars point git at a repository other than the one its working
+// directory is in. A git hook or wrapper exports some of them.
+var GitLocationVars = []string{
+	"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY",
+	"GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_COMMON_DIR", "GIT_NAMESPACE", "GIT_PREFIX",
+}
+
+// WithoutEnv drops the named variables from the environment set so far.
+func WithoutEnv(names ...string) RunOption {
+	return func(c *runConfig) {
+		c.env = slices.DeleteFunc(slices.Clone(c.env), func(kv string) bool {
+			name, _, _ := strings.Cut(kv, "=")
+			return slices.Contains(names, name)
+		})
 	}
 }
 

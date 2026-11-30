@@ -74,7 +74,10 @@ func (p *ClaudeProvider) Invoke(ctx context.Context, prompt string, opts InvokeO
 		args = []string{
 			"-p", "--output-format", "json",
 			"--tools", "Read,Grep,Glob", "--allowedTools", "Read,Grep,Glob",
-			"--permission-mode", "dontAsk", "--strict-mcp-config", "--no-session-persistence",
+			// --setting-sources user: a reviewed branch's .claude/settings.json
+			// could otherwise add hooks that run commands outside the allowlist.
+			"--permission-mode", "dontAsk", "--strict-mcp-config", "--setting-sources", "user",
+			"--no-session-persistence",
 		}
 		flags = nil
 		runOpts = append(runOpts, core.WithStdin([]byte(prompt)), core.WithReapGroup())
@@ -97,7 +100,11 @@ func (p *ClaudeProvider) Invoke(ctx context.Context, prompt string, opts InvokeO
 	slog.Debug("claude invoke", "binary", pc.Binary, "model", model, "prompt_len", len(prompt), "read_only", opts.ReadOnly)
 	// No per-invocation env sanitization needed — CleanSessionEnv() is called
 	// once at startup in Execute(), so os.Environ() is already clean.
-	res, err := p.runner.Run(ctx, pc.Binary, args, runOpts...)
+	binary, runOpts, err := inReviewDir(pc.Binary, opts, runOpts)
+	if err != nil {
+		return nil, fmt.Errorf("claude invoke: %w", err)
+	}
+	res, err := p.runner.Run(ctx, binary, args, runOpts...)
 	if err != nil {
 		return nil, fmt.Errorf("claude invoke: %w", err)
 	}

@@ -551,11 +551,13 @@ reference for callers is `skill/references/review-diff.md`.
 reviewers, fail-on, max-rounds and the brief from `--prior` unless given.
 
 **Pipeline:**
-1. Validate everything that needs no agent: flags, `--prior` (schema, same
-   `--diff` start, and a respelt range must hold a commit whose tree it reviewed;
-   snapshot still present), dismissals, the round cap, review files
-   outside the working tree, the diff size (256 KiB cap).
-2. Snapshot the working tree as a tree object in a throwaway index.
+1. Validate everything that needs no agent: flags, `--prior` (schema, snapshot
+   still present), dismissals, the round cap, review files outside the working
+   tree, the diff size (256 KiB cap).
+2. Snapshot what reviewers will read as a tree object in a throwaway index: the
+   working tree, or for a range a throwaway checkout of its end (outside temp
+   dirs). A `--prior` from another change is refused here: the reviewed tree
+   must be in the new end's history, or the two changes must share a file.
 3. Round 1 diffs `--diff`'s base against the snapshot; round 2+ diffs the prior
    snapshot against this one (the fix only).
 4. Run every reviewer in parallel, read-only, prompt off argv, one fixed schema;
@@ -570,8 +572,9 @@ reviewers, fail-on, max-rounds and the brief from `--prior` unless given.
 - [x] FR-REV-08: a reviewer that writes yields `tree_changed: true` and exit 5
 - [x] FR-REV-09: no reviewer's argv contains the diff or prompt
 - [x] FR-REV-10: a close needs the fix to reach within 10 lines of the finding; an unmentioned finding stays `still_open`
-- [x] FR-REV-14: a round a reviewer missed does not advance the baseline; a moved base, a refused prior or a range not checked out exits 2, and the last names the paths that differ
+- [x] FR-REV-14: a round a reviewer missed does not advance the baseline; a refused or pruned prior exits 2
 - [x] FR-REV-16: a round may move a range's end to a commit that contains what the prior round reviewed (`A..B`, then `A..C`); it reviews `B..C` when every reviewer completed `A..B` and none was added, else the change since the stored baseline if it covers every requested reviewer, or the whole of `A..C` (issue #47)
+- [x] FR-REV-17: a range is reviewed in a throwaway repository checked out at its end, borrowing the caller's objects and writing nothing to the caller's repository, so the caller's checkout (branch, untracked files, edits during the run) never matters; the caller's .git stays under the tree check and its changed files are listed in `meta.checkout_changed`; a rebase onto a moved start replays the reviewed change onto it and reviews only the new edits, or the whole change (`meta.scope: "full"`, with `scope_reason`) when the new start touched its files; an amend or squash is followed; a `--prior` from another change, or a rerun range that would review nothing while the checkout moved on, exits 2 and names the `--diff` to run (issue #50)
 - [x] FR-REV-15: the tree check covers `.git` (this checkout's HEAD and index; config, hooks, info); dootsabha's git runs with hooks off; agy runs in an empty scratch directory
 - [x] FR-REV-11: round 2+ new findings off the fix's lines are `out_of_scope` and never block
 - [x] FR-REV-12: a round past `--max-rounds` exits 2 with `meta.stopped: "round_cap"` and calls no agent
