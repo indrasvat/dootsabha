@@ -74,7 +74,10 @@ func (p *ClaudeProvider) Invoke(ctx context.Context, prompt string, opts InvokeO
 		args = []string{
 			"-p", "--output-format", "json",
 			"--tools", "Read,Grep,Glob", "--allowedTools", "Read,Grep,Glob",
-			"--permission-mode", "dontAsk", "--strict-mcp-config", "--no-session-persistence",
+			// --setting-sources user: a reviewed branch's .claude/settings.json
+			// could otherwise add hooks that run commands outside the allowlist.
+			"--permission-mode", "dontAsk", "--strict-mcp-config", "--setting-sources", "user",
+			"--no-session-persistence",
 		}
 		flags = nil
 		runOpts = append(runOpts, core.WithStdin([]byte(prompt)), core.WithReapGroup())

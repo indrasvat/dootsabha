@@ -77,7 +77,7 @@ func TestReviewModeKeepsThePromptOffArgvAndIsReadOnly(t *testing.T) {
 			name:     "claude",
 			make:     func(c *core.Config, r providers.Runner) providers.Provider { return providers.NewClaudeProvider(c, r) },
 			stdout:   `{"is_error":false,"result":"done","structured_output":` + answer + `}`,
-			readOnly: []string{"--tools", "Read,Grep,Glob", "--allowedTools", "Read,Grep,Glob", "--permission-mode", "dontAsk", "--strict-mcp-config"},
+			readOnly: []string{"--tools", "Read,Grep,Glob", "--allowedTools", "Read,Grep,Glob", "--permission-mode", "dontAsk", "--strict-mcp-config", "--setting-sources", "user"},
 			banned:   []string{"--dangerously-skip-permissions"},
 			prompt:   func(r *reviewRunner) string { return r.stdin },
 			schema:   func(r *reviewRunner) string { return argAfter(r.args, "--json-schema") },

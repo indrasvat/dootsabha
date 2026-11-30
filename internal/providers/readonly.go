@@ -24,7 +24,9 @@ func inReviewDir(binary string, opts InvokeOptions, runOpts []core.RunOption) (s
 		}
 		binary = abs
 	}
-	return binary, append(runOpts, core.WithDir(opts.Dir)), nil
+	// GIT_DIR and friends from the caller would point a reviewer's git at the
+	// caller's repository instead of the checkout it reads.
+	return binary, append(runOpts, core.WithDir(opts.Dir), core.WithoutEnv(core.GitLocationVars...)), nil
 }
 
 // Helpers for review mode (InvokeOptions.ReadOnly). Each provider's own Invoke

@@ -19,6 +19,9 @@ import (
 // repository's index and working tree as it found them.
 type Repo struct {
 	Root string
+	// isolated: a review checkout, which ignores GIT_DIR and friends inherited
+	// from the caller, so its commands never reach the caller's repository.
+	isolated bool
 }
 
 // OpenRepo finds the repository that contains dir.
@@ -52,8 +55,15 @@ func (r *Repo) run(ctx context.Context, env []string, withBase bool, args ...str
 	}
 	// A later entry wins, so env overrides anything the caller exported
 	// (GIT_INDEX_FILE above all).
+	base := os.Environ()
+	if r.isolated {
+		base = slices.DeleteFunc(base, func(kv string) bool {
+			name, _, _ := strings.Cut(kv, "=")
+			return slices.Contains(GitLocationVars, name)
+		})
+	}
 	return (&SubprocessRunner{}).Run(ctx, "git", argv,
-		WithDir(r.Root), WithEnv(append(os.Environ(), env...)), WithGracePeriod(gitGrace))
+		WithDir(r.Root), WithEnv(append(base, env...)), WithGracePeriod(gitGrace))
 }
 
 func (r *Repo) git(ctx context.Context, env []string, args ...string) (string, error) {
@@ -388,18 +398,47 @@ type FileChange struct {
 	Path   string
 }
 
+// Renames maps each path git detects as renamed between two tree-ish to its
+// new path.
+func (r *Repo) Renames(ctx context.Context, from, to string) (map[string]string, error) {
+	out, err := r.git(ctx, nil, "diff", "-M", "--diff-filter=R", "--name-status", "-z", from, to, "--")
+	if err != nil {
+		return nil, err
+	}
+	f := strings.Split(strings.TrimSuffix(out, "\x00"), "\x00")
+	moved := map[string]string{}
+	for i := 0; i+2 < len(f); i += 3 { // R<score>, old, new
+		moved[f[i+1]] = f[i+2]
+	}
+	return moved, nil
+}
+
+// TrackedChanges lists tracked paths whose staged or working-tree content
+// differs from HEAD: uncommitted edits, untracked files left out.
+func (r *Repo) TrackedChanges(ctx context.Context) ([]FileChange, error) {
+	out, err := r.git(ctx, nil, "diff", "--no-renames", allSubmodules, "--name-status", "-z", "HEAD", "--")
+	if err != nil {
+		return nil, err
+	}
+	return parseNameStatus(out), nil
+}
+
 // ChangedPaths lists the paths that differ between two tree-ish.
 func (r *Repo) ChangedPaths(ctx context.Context, from, to string) ([]FileChange, error) {
 	out, err := r.git(ctx, nil, "diff", "--no-renames", allSubmodules, "--name-status", "-z", from, to, "--")
 	if err != nil {
 		return nil, err
 	}
+	return parseNameStatus(out), nil
+}
+
+func parseNameStatus(out string) []FileChange {
 	f := strings.Split(strings.TrimSuffix(out, "\x00"), "\x00")
 	var cs []FileChange
 	for i := 0; i+1 < len(f); i += 2 {
 		cs = append(cs, FileChange{Status: f[i], Path: f[i+1]})
 	}
-	return cs, nil
+	return cs
 }
 
 // CheckoutForReview checks commit out in a new, throwaway repository under dir
@@ -435,7 +474,7 @@ func (r *Repo) CheckoutForReview(ctx context.Context, dir, commit string) (*Repo
 		cleanup()
 		return nil, nil, fmt.Errorf("review checkout: %w", err)
 	}
-	rc := &Repo{Root: path}
+	rc := &Repo{Root: path, isolated: true}
 	// --template= copies no hooks from a template directory.
 	if _, err := rc.git(ctx, nil, "init", "--quiet", "--template="); err != nil {
 		return fail(err)
@@ -477,7 +516,10 @@ func (r *Repo) Replay(ctx context.Context, from, newFrom, tree string) (result s
 	if err != nil {
 		return "", false, fmt.Errorf("replay: %w", err)
 	}
-	res, err := r.run(ctx, nil, true, "merge-tree", "--write-tree", "--no-messages", "--merge-base="+from, newFrom, strings.TrimSpace(c))
+	// No rename guessing: a file moved by the new start, or a directory it
+	// renamed, would carry the reviewed change to paths no reviewer saw it at.
+	res, err := r.run(ctx, nil, true, "-c", "merge.renames=false", "merge-tree", "--write-tree", "--no-messages",
+		"--merge-base="+from, newFrom, strings.TrimSpace(c))
 	switch {
 	case err != nil:
 		return "", false, fmt.Errorf("replay: git merge-tree: %w", err)

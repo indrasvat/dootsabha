@@ -6,7 +6,7 @@
 # directly, never in $(...), so MOCK_P_FAIL can exit the mock itself.
 # Per-provider knobs (P = CODEX, CLAUDE, AGY, GROK):
 #
-#   MOCK_P_REVIEW=<json>   the answer (default: no findings)
+#   MOCK_P_REVIEW=<json>   the answer (default: no findings); @PWD@ in it becomes the mock's directory
 #   MOCK_P_PROSE=1         answer in prose instead; the repair call too, unless
 #   MOCK_P_REPAIR_OK=1     ...this is set, which makes the repair return MOCK_P_REVIEW
 #   MOCK_P_WRITE=<path>    write that file in the cwd first (a reviewer that edits)
@@ -42,6 +42,7 @@ review_answer() {
   fi
   local default="{\"findings\":[],\"prior\":[],\"notes\":\"mock $p: nothing found\"}"
   ANSWER=${!review:-$default}
+  ANSWER=${ANSWER//@PWD@/$(pwd -P)} # a finding's absolute path in the checkout it reads
 }
 
 json_str() { python3 -c 'import json,sys; sys.stdout.write(json.dumps(sys.stdin.read()))'; }

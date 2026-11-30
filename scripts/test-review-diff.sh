@@ -220,7 +220,7 @@ cp "$OUT/range-r2.json" "$W/range-r2.json"
 run range-wt --diff main --prior "$W/range-r2.json"
 check "the working tree can follow a range once it holds that commit: exit 0, round 3" \
   '[ "$(rc range-wt)" = 0 ] && [ "$(q range-wt .meta.round)" = 3 ]'
-git checkout -q -b elsewhere main && git -c user.name=t -c user.email=t@t commit -q --allow-empty -m "unrelated"
+git checkout -q -b elsewhere main && printf 'x\n' > other.txt && git add other.txt && git -c user.name=t -c user.email=t@t commit -q -m "unrelated"
 D=$(git rev-parse HEAD)
 run range-unrelated --diff "main..$D" --prior "$W/range-r1.json"
 check "a range that changes none of the reviewed files: exit 2, says why" \
@@ -246,12 +246,13 @@ kill -TERM "$pid"; wait "$pid"; echo $? > "$OUT/int.rc"
 set -e
 check "a signal during a range review removes its checkout" '[ "$(rc int)" = 143 ] && [ -n "$(find "$W/home" -type d -name checkouts)" ] && [ -z "$(find "$W/home" -path "*/checkouts/*" -prune)" ] && [ "$(git worktree list | wc -l)" -eq 1 ]'
 # The previous round's command rerun with the fix left uncommitted: it would review nothing.
+git add "$(printf 'x\033]0;T\007.log')"
 run range-stale --diff "main..$C" --prior "$W/range-r2.json"
 check "a rerun range that reviews nothing while the fix is uncommitted: exit 2, says commit it" \
   '[ "$(rc range-stale)" = 2 ] && grep -q "commit your fix" "$OUT/range-stale.err"'
 check "control bytes in a path are quoted, never written to the terminal" \
   'grep -qF "x\x1b]0;T\a.log" "$OUT/range-stale.err" && ! grep -q "$(printf "\033")" "$OUT/range-stale.err"'
-rm scratch.log x*.log && git checkout -q -- ledger.go
+git reset -q && rm scratch.log x*.log && git checkout -q -- ledger.go
 printf '// later\n' >> ledger.go && git -c user.name=t -c user.email=t@t commit -qam "a later fix"
 run range-stale2 --diff "main..$C" --prior "$W/range-r2.json"
 check "...and with the fix committed past the range's end: exit 2, names main..HEAD" \
@@ -319,6 +320,47 @@ printf '// fixed\n' >> bank.go && g commit -q --amend -am "the change, fixed"
 MOCK_REVIEW_LOG="$W/log-am2" run am2 --diff "main..$(git rev-parse HEAD)" --prior "$W/am1.json"
 check "an amended commit spelt by its new SHA: round 2, delta of the fix alone" \
   '[ "$(rc am2)" = 0 ] && [ "$(q am2 .meta.round)" = 2 ] && grep -q "// fixed" "$W/log-am2/codex.1.prompt" && ! grep -q "Ledger records" "$W/log-am2/codex.1.prompt"'
+git checkout -q -b rename main && git checkout -q -- . && printf 'package bank\n' > old.go && git add old.go && g commit -qm "add old.go"
+run mv1 --diff "main..$(git rev-parse HEAD)" --reviewers codex
+cp "$OUT/mv1.json" "$W/mv1.json"
+git mv old.go new.go && g commit -q --amend -m "add new.go"
+run mv2 --diff "main..$(git rev-parse HEAD)" --prior "$W/mv1.json"
+check "an amend that only renames the reviewed file is the same change: round 2" '[ "$(rc mv2)" = 0 ] && [ "$(q mv2 .meta.round)" = 2 ]'
+
+# Round-1 review findings on #50, each pinned.
+fixture r1pin
+git checkout -q -b topic && g commit -qam "the change"
+ABS='{"severity":"P1","file":"@PWD@/bank.go","line":4,"claim":"c","failing_scenario":"s","fix":"f"}'
+MOCK_CODEX_REVIEW=$(answer "$ABS") run abs --diff main..HEAD --reviewers codex
+check "a range finding reported by its absolute path in the review checkout still blocks: FIX" \
+  '[ "$(q abs .data.verdict)" = FIX ] && [ "$(q abs .data.findings[0].file)" = bank.go ]'
+cp "$OUT/abs.json" "$W/abs.json"
+echo note > notes.txt
+run untracked --diff main..HEAD --prior "$W/abs.json"
+check "an untracked file alone does not refuse an unchanged range round" '[ "$(rc untracked)" = 0 ]'
+rm notes.txt
+git checkout -q -b other main && printf 'other\n' > other.txt && git add other.txt && g commit -qm other
+run samespell --diff main..HEAD --prior "$W/abs.json"
+check "the same --diff spelling naming another branch change: exit 2" '[ "$(rc samespell)" = 2 ] && grep -q "another change" "$OUT/samespell.err"'
+GIT_DIR="$PWD/.git" GIT_WORK_TREE="$PWD" MOCK_REVIEW_LOG="$W/log-gitdir" run gitdir --diff main..topic --reviewers codex
+check "GIT_DIR exported by a hook does not bind the review checkout or its reviewers to the caller" \
+  '[ "$(rc gitdir)" = 0 ] && [ "$(sed -n 2p "$W/log-gitdir/codex.1.cwd")" = "$(git rev-parse topic)" ]'
+git checkout -q topic
+# main fast-forwards onto the reviewed commit; the follow-up touches another file.
+g branch -f main HEAD && printf '// more\n' >> ledger.go && g commit -qam more
+run ff --diff main..HEAD --prior "$W/abs.json"
+check "main fast-forwarded onto the reviewed commit, follow-up elsewhere: accepted, delta" \
+  '[ "$(rc ff)" = 0 ] && [ "$(q ff .meta.round)" = 2 ] && [ "$(q ff .meta.scope)" = delta ]'
+# A rebase onto a main that edits near a finding, with no fix: a closed vote cannot close it.
+fixture nearby
+git checkout -q -b topic && g commit -qam "the change"
+MOCK_CODEX_REVIEW=$(answer "$P0") run nb1 --diff main..HEAD --reviewers codex
+cp "$OUT/nb1.json" "$W/nb1.json"
+git checkout -q main && printf 'package bank\n// upstream note\nfunc Transfer(from, to *Account, amt int) error {\n\treturn nil\n}\n' > bank.go && g commit -qam note && git checkout -q topic
+g rebase -q main
+MOCK_CODEX_REVIEW=$(answer "" '{"id":"f1","status":"closed","evidence":"looks fixed"}') run nb2 --diff main..HEAD --prior "$W/nb1.json"
+check "upstream edits near a finding never count as its fix: still_open, FIX" \
+  '[ "$(rc nb2)" = 0 ] && [ "$(q nb2 .data.findings[0].status)" = still_open ] && [ "$(q nb2 .data.verdict)" = FIX ]'
 
 fixture failed
 python3 -c 'print("\n".join("line %d" % i for i in range(40000)))' > big.txt

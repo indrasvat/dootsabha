@@ -137,7 +137,7 @@ A run killed with SIGKILL can leave a checkout behind; delete it.
 | Agent | How it is kept read-only | How the prompt travels |
 |---|---|---|
 | codex | `--sandbox read-only` | stdin |
-| claude | `--tools Read,Grep,Glob` (no other tool exists), `--permission-mode dontAsk`, `--strict-mcp-config` | stdin |
+| claude | `--tools Read,Grep,Glob` (no other tool exists), `--permission-mode dontAsk`, `--strict-mcp-config`, `--setting-sources user` (a reviewed branch's `.claude/settings.json` hooks never load) | stdin |
 | grok | `--sandbox read-only` (allows temp-dir writes by design), `--no-memory` (its cross-session memory made it review an earlier version) | a private temp file |
 | agy | runs in an empty scratch directory (agy has no enforced read-only mode) | stdin, as a stream-json event |
 
