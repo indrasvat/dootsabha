@@ -147,7 +147,7 @@ func TestHistoryHasTreeFindsTheReviewedCommit(t *testing.T) {
 	b := commit("B")
 	reviewed := gitT(t, dir, "rev-parse", "HEAD^{tree}")
 	d := commit("D")
-	commit("A") // main: B → D → A, so A..B reviews a rollback past D
+	a := commit("A") // main: B → D → A, so A..B reviews a rollback past D
 	gitT(t, dir, "checkout", "-q", "-b", "fix", d)
 	fixOnD := commit("C")
 	gitT(t, dir, "checkout", "-q", "-b", "fix-on-b", b)
@@ -159,16 +159,16 @@ func TestHistoryHasTreeFindsTheReviewedCommit(t *testing.T) {
 	repo, _ := OpenRepo(ctx, dir)
 
 	for _, c := range []struct {
-		name, to string
-		want     bool
+		name, from, to string
+		want           bool
 	}{
-		{"a fix committed on B", fixOnB, true},
-		{"a fix on a descendant of B, past the merge base with A", fixOnD, true},
-		{"B itself, respelt", b, true},
-		{"a branch from the base that never had B", sibling, false},
-		{"another line of history", orphan, false},
+		{"a fix committed on B (found in from..to)", base, fixOnB, true},
+		{"a rollback's fix past the merge base (found in the full walk)", a, fixOnD, true},
+		{"B itself, respelt", a, b, true},
+		{"a branch from the base that never had B", base, sibling, false},
+		{"another line of history", base, orphan, false},
 	} {
-		if got, err := repo.HistoryHasTree(ctx, c.to, reviewed); err != nil || got != c.want {
+		if got, err := repo.HistoryHasTree(ctx, c.from, c.to, "0000000000000000000000000000000000000000", reviewed); err != nil || got != c.want {
 			t.Errorf("%s: HistoryHasTree = %v, %v; want %v", c.name, got, err, c.want)
 		}
 	}

@@ -250,15 +250,13 @@ func runDiffReview(cmd *cobra.Command, args []string, o diffReview) error {
 			// Either tree will do: the round's own, or the last complete
 			// round's, which is where the delta starts when a reviewer missed it.
 			end := cmp.Or(spec.To, "HEAD") // a working-tree diff ends at HEAD
-			in := false
-			for _, tree := range []*string{&prior.Meta.Snapshot, prior.Meta.Baseline} {
-				if tree != nil && !in {
-					if in, err = repo.HistoryHasTree(ctx, end, *tree); err != nil {
-						return usage("--prior %s: %s", o.prior, err)
-					}
-				}
+			trees := []string{prior.Meta.Snapshot}
+			if prior.Meta.Baseline != nil {
+				trees = append(trees, *prior.Meta.Baseline)
 			}
-			if !in {
+			if in, err := repo.HistoryHasTree(ctx, spec.From, end, trees...); err != nil {
+				return usage("--prior %s: %s", o.prior, err)
+			} else if !in {
 				return usage("--prior %s reviewed --diff %q, and no commit under %s has the exact tree that round reviewed "+
 					"(%s), so this is not the same change moved on; commit what it reviewed and build on that commit, "+
 					"or start again at round 1", o.prior, prior.Meta.Base, end, short(prior.Meta.Snapshot))

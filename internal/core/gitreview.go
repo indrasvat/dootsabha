@@ -350,20 +350,27 @@ func digestPath(b *strings.Builder, path string, depth int) error {
 	return nil
 }
 
-// HistoryHasTree reports whether tree is the tree of a commit to descends
-// from (to included): whether a change already reviewed as that tree is now
-// history under to. to is a resolved revision.
+// HistoryHasTree reports whether any of trees is the tree of a commit to
+// descends from (to included): whether a change already reviewed as that tree
+// is now history under to. from and to are resolved revisions.
 //
-// It walks all of to's history, not from..to: a range that rolls back, or
-// starts on another line of history, leaves the reviewed commit outside it.
-func (r *Repo) HistoryHasTree(ctx context.Context, to, tree string) (bool, error) {
-	// Each commit prints as "commit <sha>" then its tree; a tree never
-	// equals a commit's sha, so the header lines cannot match.
-	out, err := r.git(ctx, nil, "rev-list", "--format=%T", to, "--")
-	if err != nil {
-		return false, err
+// A miss in from..to, usually a few commits, walks the rest of to's history: a
+// range that rolls back, or starts on another line of history, leaves the
+// reviewed commit outside from..to.
+func (r *Repo) HistoryHasTree(ctx context.Context, from, to string, trees ...string) (bool, error) {
+	for _, revs := range [][]string{{to, "--not", from}, {to}} {
+		// Each commit prints as "commit <sha>" then its tree; a tree never
+		// equals a commit's sha, so the header lines cannot match.
+		out, err := r.git(ctx, nil, append(append([]string{"rev-list", "--format=%T"}, revs...), "--")...)
+		if err != nil {
+			return false, err
+		}
+		walked := strings.Fields(out)
+		if slices.ContainsFunc(trees, func(t string) bool { return slices.Contains(walked, t) }) {
+			return true, nil
+		}
 	}
-	return slices.Contains(strings.Fields(out), tree), nil
+	return false, nil
 }
 
 // FileChange is one path that differs between two trees.
