@@ -183,13 +183,21 @@ func (r *Repo) commit(ctx context.Context, rev string) (string, error) {
 	return strings.TrimSpace(out), nil
 }
 
+// These override a repository's diff.ignoreSubmodules and diff.submodule:
+// either could empty a submodule bump out of the change reviewers see, so a
+// round could pass on what nobody looked at.
+const (
+	allSubmodules  = "--ignore-submodules=none"
+	submoduleShort = "--submodule=short"
+)
+
 // Diff returns `git diff from to` with the given context lines. from and to are
 // any tree-ish: commits or snapshot trees.
 //
 // Renames are off: a renamed file is a deletion plus an addition, so a finding
 // on the old path counts as touched rather than following a guessed rename.
 func (r *Repo) Diff(ctx context.Context, from, to string, unified int) (string, error) {
-	return r.git(ctx, nil, "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames",
+	return r.git(ctx, nil, "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", allSubmodules, submoduleShort,
 		fmt.Sprintf("-U%d", unified), from, to, "--")
 }
 
@@ -197,7 +205,7 @@ func (r *Repo) Diff(ctx context.Context, from, to string, unified int) (string, 
 // one file at a time so no path is ever parsed out of patch text (quoting,
 // tabs and a "+++" line inside a hunk all fooled that).
 func (r *Repo) Delta(ctx context.Context, from, to string) (Delta, error) {
-	out, err := r.git(ctx, nil, "diff", "--no-renames", "--name-only", "-z", from, to, "--")
+	out, err := r.git(ctx, nil, "diff", "--no-renames", allSubmodules, "--name-only", "-z", from, to, "--")
 	if err != nil {
 		return nil, err
 	}
@@ -206,7 +214,7 @@ func (r *Repo) Delta(ctx context.Context, from, to string) (Delta, error) {
 		if file == "" {
 			continue
 		}
-		patch, err := r.git(ctx, nil, "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames",
+		patch, err := r.git(ctx, nil, "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", allSubmodules, submoduleShort,
 			"-U0", from, to, "--", file)
 		if err != nil {
 			return nil, err
@@ -340,6 +348,49 @@ func digestPath(b *strings.Builder, path string, depth int) error {
 	// Anything else (a FIFO, a socket, a device) is recorded by mode alone:
 	// reading a FIFO with no writer would block the review forever.
 	return nil
+}
+
+// HistoryHasTree reports whether any of trees is the tree of a commit to
+// descends from (to included): whether a change already reviewed as that tree
+// is now history under to. from and to are resolved revisions.
+//
+// A miss in from..to, usually a few commits, walks the rest of to's history: a
+// range that rolls back, or starts on another line of history, leaves the
+// reviewed commit outside from..to.
+func (r *Repo) HistoryHasTree(ctx context.Context, from, to string, trees ...string) (bool, error) {
+	for _, revs := range [][]string{{to, "--not", from}, {to}} {
+		// Each commit prints as "commit <sha>" then its tree; a tree never
+		// equals a commit's sha, so the header lines cannot match.
+		out, err := r.git(ctx, nil, append(append([]string{"rev-list", "--format=%T"}, revs...), "--")...)
+		if err != nil {
+			return false, err
+		}
+		walked := strings.Fields(out)
+		if slices.ContainsFunc(trees, func(t string) bool { return slices.Contains(walked, t) }) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// FileChange is one path that differs between two trees.
+type FileChange struct {
+	Status string // git's letter: A added, D deleted, M modified, T type changed
+	Path   string
+}
+
+// ChangedPaths lists the paths that differ between two tree-ish.
+func (r *Repo) ChangedPaths(ctx context.Context, from, to string) ([]FileChange, error) {
+	out, err := r.git(ctx, nil, "diff", "--no-renames", allSubmodules, "--name-status", "-z", from, to, "--")
+	if err != nil {
+		return nil, err
+	}
+	f := strings.Split(strings.TrimSuffix(out, "\x00"), "\x00")
+	var cs []FileChange
+	for i := 0; i+1 < len(f); i += 2 {
+		cs = append(cs, FileChange{Status: f[i], Path: f[i+1]})
+	}
+	return cs, nil
 }
 
 // TreeOf returns the tree of a commit.

@@ -182,7 +182,9 @@ jq -r .data.verdict ~/r3.json   # SHIP | FIX | INCOMPLETE
 ```
 
 `--diff` takes what `git diff` takes: a revision (the working tree, untracked files
-included) or `A..B` / `A...B`. Keep result and brief files outside the working tree.
+included) or `A..B` / `A...B`. Every round keeps the start; a range's end may move on, so after a
+round on `main..B` you commit the fix as `C` and run `--diff main..C --prior r1.json`,
+which reviews only `B..C` (when every reviewer completed round 1 and none was added). Keep result and brief files outside the working tree.
 Fields, statuses and exit codes: [skill/references/review-diff.md](skill/references/review-diff.md).
 
 ### `review` — Author + reviewer pipeline

@@ -133,6 +133,94 @@ func TestResolveDiffSpec(t *testing.T) {
 	}
 }
 
+// A range follows a fix commit only when the tree a prior round reviewed is a
+// commit the new end descends from (issue #47), wherever the range starts.
+func TestHistoryHasTreeFindsTheReviewedCommit(t *testing.T) {
+	ctx := context.Background()
+	dir := newRepoT(t)
+	base := gitT(t, dir, "rev-parse", "HEAD")
+	commit := func(msg string) string {
+		writeT(t, dir, "bank.go", "package bank\n\nfunc Transfer() { _ = \""+msg+"\" }\n")
+		gitT(t, dir, "commit", "-qam", msg)
+		return gitT(t, dir, "rev-parse", "HEAD")
+	}
+	b := commit("B")
+	reviewed := gitT(t, dir, "rev-parse", "HEAD^{tree}")
+	d := commit("D")
+	a := commit("A") // main: B → D → A, so A..B reviews a rollback past D
+	gitT(t, dir, "checkout", "-q", "-b", "fix", d)
+	fixOnD := commit("C")
+	gitT(t, dir, "checkout", "-q", "-b", "fix-on-b", b)
+	fixOnB := commit("C on B")
+	gitT(t, dir, "checkout", "-q", "-b", "sibling", base)
+	sibling := commit("elsewhere")
+	gitT(t, dir, "checkout", "-q", "--orphan", "orphan")
+	orphan := commit("orphan")
+	repo, _ := OpenRepo(ctx, dir)
+
+	for _, c := range []struct {
+		name, from, to string
+		want           bool
+	}{
+		{"a fix committed on B (found in from..to)", base, fixOnB, true},
+		{"a rollback's fix past the merge base (found in the full walk)", a, fixOnD, true},
+		{"B itself, respelt", a, b, true},
+		{"a branch from the base that never had B", base, sibling, false},
+		{"another line of history", base, orphan, false},
+	} {
+		if got, err := repo.HistoryHasTree(ctx, c.from, c.to, "0000000000000000000000000000000000000000", reviewed); err != nil || got != c.want {
+			t.Errorf("%s: HistoryHasTree = %v, %v; want %v", c.name, got, err, c.want)
+		}
+	}
+}
+
+func TestChangedPathsReadsAwkwardNames(t *testing.T) {
+	ctx := context.Background()
+	dir := newRepoT(t)
+	head := gitT(t, dir, "rev-parse", "HEAD^{tree}")
+	writeT(t, dir, "qa out\tlog.txt", "x\n")
+	writeT(t, dir, "bank.go", "package bank\n")
+	repo, _ := OpenRepo(ctx, dir)
+	snap, err := repo.Snapshot(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := repo.ChangedPaths(ctx, head, snap)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []FileChange{{"M", "bank.go"}, {"A", "qa out\tlog.txt"}}
+	if len(got) != len(want) || got[0] != want[0] || got[1] != want[1] {
+		t.Errorf("ChangedPaths = %q; want %q", got, want)
+	}
+}
+
+// A repository's diff.ignoreSubmodules must not hide a submodule bump from
+// reviewers: the round would see an empty delta and could SHIP unseen.
+func TestDiffsSeeASubmoduleBumpWhateverTheConfig(t *testing.T) {
+	ctx := context.Background()
+	dir := newRepoT(t)
+	head := gitT(t, dir, "rev-parse", "HEAD")
+	gitT(t, dir, "config", "diff.ignoreSubmodules", "all")
+	gitT(t, dir, "update-index", "--add", "--cacheinfo", "160000,"+head+",sub")
+	gitT(t, dir, "commit", "-qm", "add sub")
+	before := gitT(t, dir, "rev-parse", "HEAD^{tree}")
+	gitT(t, dir, "update-index", "--cacheinfo", "160000,"+gitT(t, dir, "rev-parse", "HEAD")+",sub")
+	gitT(t, dir, "commit", "-qm", "bump sub")
+	after := gitT(t, dir, "rev-parse", "HEAD^{tree}")
+	repo, _ := OpenRepo(ctx, dir)
+
+	if d, err := repo.Diff(ctx, before, after, 3); err != nil || !strings.Contains(d, "Subproject commit") {
+		t.Errorf("Diff = %q, %v; want the submodule bump", d, err)
+	}
+	if d, err := repo.Delta(ctx, before, after); err != nil || len(d["sub"]) == 0 {
+		t.Errorf("Delta = %v, %v; want a hunk for sub", d, err)
+	}
+	if cs, err := repo.ChangedPaths(ctx, before, after); err != nil || len(cs) != 1 || cs[0].Path != "sub" {
+		t.Errorf("ChangedPaths = %v, %v; want sub", cs, err)
+	}
+}
+
 // isolateGitEnv unsets every GIT_* variable for the test. Run from a git hook
 // (lefthook's pre-push), git exports GIT_DIR and friends, and a fixture's
 // `git init` and `commit` would act on the outer repository instead.

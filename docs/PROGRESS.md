@@ -230,6 +230,9 @@ All 4 items addressed in PRD v1.6.
 - The working tree and this checkout's HEAD, index, config, hooks and info are
   compared before and after; a change exits 5 and never SHIPs.
 - grok run from a temp dir warns on stderr (#45).
+- A range can take further rounds as fixes are committed: after `A..B`, `--diff
+  A..C --prior` reviews only `B..C` once every reviewer completed `A..B` and none was added (#47). A range refused because the checkout
+  is not `B` names the paths that differ.
 
 ### What Works End-to-End (712)
 
