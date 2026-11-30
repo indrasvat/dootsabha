@@ -22,6 +22,7 @@ type Repo struct {
 	// isolated: a review checkout, which ignores GIT_DIR and friends inherited
 	// from the caller, so its commands never reach the caller's repository.
 	isolated bool
+	env      []string // set on every command: Scratch's object store
 }
 
 // OpenRepo finds the repository that contains dir.
@@ -63,7 +64,7 @@ func (r *Repo) run(ctx context.Context, env []string, withBase bool, args ...str
 		})
 	}
 	return (&SubprocessRunner{}).Run(ctx, "git", argv,
-		WithDir(r.Root), WithEnv(append(base, env...)), WithGracePeriod(gitGrace))
+		WithDir(r.Root), WithEnv(append(append(base, r.env...), env...)), WithGracePeriod(gitGrace))
 }
 
 func (r *Repo) git(ctx context.Context, env []string, args ...string) (string, error) {
@@ -458,7 +459,11 @@ func (r *Repo) CheckoutForReview(ctx context.Context, dir, commit string) (*Repo
 	if err != nil {
 		return nil, nil, fmt.Errorf("review checkout: %w", err)
 	}
-	common, err := r.git(ctx, nil, "rev-parse", "--path-format=absolute", "--git-common-dir")
+	stores, err := r.objectStores(ctx)
+	if err != nil {
+		return nil, nil, fmt.Errorf("review checkout: %w", err)
+	}
+	format, err := r.git(ctx, nil, "rev-parse", "--show-object-format")
 	if err != nil {
 		return nil, nil, fmt.Errorf("review checkout: %w", err)
 	}
@@ -475,12 +480,13 @@ func (r *Repo) CheckoutForReview(ctx context.Context, dir, commit string) (*Repo
 		return nil, nil, fmt.Errorf("review checkout: %w", err)
 	}
 	rc := &Repo{Root: path, isolated: true}
-	// --template= copies no hooks from a template directory.
-	if _, err := rc.git(ctx, nil, "init", "--quiet", "--template="); err != nil {
+	// --template= copies no hooks from a template directory; the object format
+	// must match, or a SHA-256 repository's objects cannot be borrowed.
+	if _, err := rc.git(ctx, nil, "init", "--quiet", "--template=", "--object-format="+strings.TrimSpace(format)); err != nil {
 		return fail(err)
 	}
 	alt := filepath.Join(path, ".git", "objects", "info", "alternates")
-	if err := os.WriteFile(alt, []byte(filepath.Join(strings.TrimSpace(common), "objects")+"\n"), 0o600); err != nil {
+	if err := os.WriteFile(alt, []byte(strings.Join(stores, "\n")+"\n"), 0o600); err != nil {
 		return fail(err)
 	}
 	// LFS files stay pointers: the borrowed store has no LFS objects to fetch.
@@ -488,6 +494,51 @@ func (r *Repo) CheckoutForReview(ctx context.Context, dir, commit string) (*Repo
 		return fail(err)
 	}
 	return rc, cleanup, nil
+}
+
+// objectStores lists where this repository's objects live: its object
+// directory (GIT_OBJECT_DIRECTORY when set) and any GIT_ALTERNATE_OBJECT_DIRECTORIES.
+// Alternates listed in the object directory itself are followed by git.
+func (r *Repo) objectStores(ctx context.Context) ([]string, error) {
+	objects, err := r.git(ctx, nil, "rev-parse", "--path-format=absolute", "--git-path", "objects")
+	if err != nil {
+		return nil, err
+	}
+	stores := []string{strings.TrimSpace(objects)}
+	for _, d := range filepath.SplitList(os.Getenv("GIT_ALTERNATE_OBJECT_DIRECTORIES")) {
+		if d != "" {
+			stores = append(stores, d)
+		}
+	}
+	return stores, nil
+}
+
+// Scratch returns this repository with every object it writes sent to dir, a
+// throwaway store, while still reading its own: snapshots taken only to compare
+// leave nothing in the repository's object store.
+func (r *Repo) Scratch(ctx context.Context, dir string) (*Repo, error) {
+	stores, err := r.objectStores(ctx)
+	if err != nil {
+		return nil, err
+	}
+	env := []string{"GIT_OBJECT_DIRECTORY=" + dir, "GIT_ALTERNATE_OBJECT_DIRECTORIES=" + strings.Join(stores, string(os.PathListSeparator))}
+	return &Repo{Root: r.Root, isolated: r.isolated, env: env}, nil
+}
+
+// Index maps each path in this checkout's index to its staged entry (mode,
+// object, stage and skip-worktree/assume-unchanged tag). It writes nothing.
+func (r *Repo) Index(ctx context.Context) (map[string]string, error) {
+	out, err := r.git(ctx, nil, "ls-files", "--stage", "-t", "-v", "-z")
+	if err != nil {
+		return nil, err
+	}
+	entries := map[string]string{}
+	for e := range strings.SplitSeq(out, "\x00") {
+		if meta, path, ok := strings.Cut(e, "\t"); ok {
+			entries[path] = meta
+		}
+	}
+	return entries, nil
 }
 
 // PointerState digests what of this checkout's .git a reviewer must never

@@ -114,7 +114,7 @@ moves them through the change since the last.
 |---|---|
 | committed a fix on top, or amended or squashed | delta: what changed since the reviewed tree |
 | rebased onto a start that changed **other** files | delta: the reviewed change is replayed onto the new start (`git merge-tree`), so only your new edits are sent; how they meet the new start's work is not re-reviewed |
-| rebased onto a start that changed **the change's own** files | `scope: "full"`: the whole change against the new start, findings carried |
+| rebased onto a start that changed **the change's own** files | `scope: "full"`: the whole change is shown again; only lines you changed since can raise blockers or close findings |
 | pointed `--prior` at another change (no file in common, reviewed tree not in its history) | exit 2 |
 | reran a range whose end did not move while your checkout moved on | exit 2, naming the `--diff` to run |
 
@@ -124,11 +124,13 @@ A working-tree diff is reviewed in your checkout. A range `A..B` is checked out
 in a throwaway repository under your cache directory
 (`~/Library/Caches/dootsabha/checkouts`, `~/.cache/dootsabha/checkouts`; never a
 temp dir, where grok's sandbox can write) that borrows your objects read-only
-(git alternates), and deleted afterwards, a signal included. Nothing is written
-to your repository, and its local config, hooks, filters and sparse patterns
-don't apply there; LFS files stay pointers, and submodules and ignored files are
-absent. Your files may change meanwhile: `meta.checkout_changed` lists them, so
-you can tell a reviewer's write from your own. Your `.git` may not: a change to
+(git alternates), and deleted afterwards, a signal included. No ref, index, config
+or worktree registration is written to your repository (only, after a rebase,
+the unreferenced objects of the replayed baseline, which `git gc` prunes), and
+its local config, hooks, filters and sparse patterns don't apply there; LFS
+files stay pointers, and submodules and ignored files are absent. Your files and
+index may change meanwhile: `meta.checkout_changed` lists what did, so you can
+tell a reviewer's write from your own. Your `.git` may not: a change to
 its HEAD file (switching branch), config, hooks or info sets `tree_changed`.
 A run killed with SIGKILL can leave a checkout behind; delete it.
 

@@ -10,6 +10,7 @@
 #   MOCK_P_PROSE=1         answer in prose instead; the repair call too, unless
 #   MOCK_P_REPAIR_OK=1     ...this is set, which makes the repair return MOCK_P_REVIEW
 #   MOCK_P_WRITE=<path>    write that file in the cwd first (a reviewer that edits)
+#   MOCK_P_RUN=<command>   run that shell command first (a reviewer that runs git, say)
 #   MOCK_P_FAIL=1          exit 1 with no answer
 #   MOCK_REVIEW_LOG=<dir>  record each call's prompt and argv as <dir>/<provider>.N.{prompt,argv},
 #                          and where it ran as <provider>.N.cwd: its directory, then that checkout's HEAD
@@ -31,6 +32,8 @@ review_answer() {
     { pwd -P; git rev-parse HEAD 2>/dev/null || true; } > "$MOCK_REVIEW_LOG/$p.$n.cwd"
   fi
   if [[ -n "${!write:-}" ]]; then printf 'written by a reviewer\n' > "${!write}"; fi
+  local run="MOCK_${up}_RUN"
+  if [[ -n "${!run:-}" ]]; then bash -c "${!run}"; fi
   if [[ -n "${!fail:-}" ]]; then echo "mock $p: forced failure" >&2; exit 1; fi
   REVIEW_PROSE=""
   if [[ -n "${!prose:-}" ]]; then

@@ -249,7 +249,7 @@ check "a signal during a range review removes its checkout" '[ "$(rc int)" = 143
 git add "$(printf 'x\033]0;T\007.log')"
 run range-stale --diff "main..$C" --prior "$W/range-r2.json"
 check "a rerun range that reviews nothing while the fix is uncommitted: exit 2, says commit it" \
-  '[ "$(rc range-stale)" = 2 ] && grep -q "commit your fix" "$OUT/range-stale.err"'
+  '[ "$(rc range-stale)" = 2 ] && grep -q "commit your fix" "$OUT/range-stale.err" && grep -qF -- "end the range at HEAD: --diff main..HEAD" "$OUT/range-stale.err"'
 check "control bytes in a path are quoted, never written to the terminal" \
   'grep -qF "x\x1b]0;T\a.log" "$OUT/range-stale.err" && ! grep -q "$(printf "\033")" "$OUT/range-stale.err"'
 git reset -q && rm scratch.log x*.log && git checkout -q -- ledger.go
@@ -361,6 +361,36 @@ g rebase -q main
 MOCK_CODEX_REVIEW=$(answer "" '{"id":"f1","status":"closed","evidence":"looks fixed"}') run nb2 --diff main..HEAD --prior "$W/nb1.json"
 check "upstream edits near a finding never count as its fix: still_open, FIX" \
   '[ "$(rc nb2)" = 0 ] && [ "$(q nb2 .data.findings[0].status)" = still_open ] && [ "$(q nb2 .data.verdict)" = FIX ]'
+# Round-2 review findings on #50, each pinned.
+fixture ownfix
+git checkout -q -b topic && g commit -qam "the change"
+MOCK_CODEX_REVIEW=$(answer "$P0") run of1 --diff main..HEAD --reviewers codex
+cp "$OUT/of1.json" "$W/of1.json"
+git checkout -q main && printf '\n// upstream tail\nfunc Helper() {}\n' >> bank.go && g commit -qam tail && git checkout -q topic
+g rebase -q main
+printf 'package bank\n\nfunc Transfer(from, to *Account, amt int) error {\n\tif err := from.Withdraw(amt); err != nil {\n\t\treturn err\n\t}\n\tto.Balance += amt\n\treturn nil\n}\n\n// upstream tail\nfunc Helper() {}\n' > bank.go
+g commit -qam fix
+OLD='{"severity":"P1","file":"ledger.go","line":4,"claim":"old","failing_scenario":"s","fix":"f"}'
+MOCK_CODEX_REVIEW=$(answer "$OLD" '{"id":"f1","status":"closed","evidence":"returns the error"}') run of2 --diff main..HEAD --prior "$W/of1.json"
+check "after a rebase that touched the finding's file, your own fix near it closes it" '[ "$(q of2 .data.findings[0].status)" = closed ]'
+check "...and a fresh finding on an unchanged, already-reviewed line never blocks: out of scope, SHIP" \
+  '[ "$(q of2 .meta.scope)" = full ] && [ "$(q of2 .data.out_of_scope[0].file)" = ledger.go ] && [ "$(q of2 .data.verdict)" = SHIP ]'
+echo note > notes.txt && echo staged > staged.txt
+MOCK_CODEX_RUN="git -C '$PWD' add staged.txt" run stage --diff main..HEAD --reviewers codex
+check "a reviewer staging into your index during a range review is reported in checkout_changed" \
+  '[ "$(q stage ".meta.checkout_changed|index(\"staged.txt\") != null")" = true ]'
+git reset -q && rm staged.txt
+objs=$(find .git/objects -type f | wc -l)
+run objs --diff main..HEAD --reviewers codex
+check "a range review writes no object into your repository" '[ "$(find .git/objects -type f | wc -l)" = "$objs" ]'
+rm notes.txt
+git checkout -q -b nothing main
+run empty --diff main..HEAD --prior "$W/of1.json"
+check "an empty change never inherits the prior of another change: exit 2" '[ "$(rc empty)" = 2 ] && grep -q "changes nothing" "$OUT/empty.err"'
+mkdir -p "$W/sha256" && cd "$W/sha256" && git init -q --object-format=sha256 -b main
+echo a > a.txt && git add a.txt && g commit -qm a && echo b >> a.txt && g commit -qam b
+run sha256 --diff HEAD~1..HEAD --reviewers codex
+check "a range in a SHA-256 repository is reviewed" '[ "$(rc sha256)" = 0 ]'
 
 fixture failed
 python3 -c 'print("\n".join("line %d" % i for i in range(40000)))' > big.txt

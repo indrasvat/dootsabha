@@ -264,6 +264,8 @@ func runDiffReview(cmd *cobra.Command, args []string, o diffReview) error {
 	// run) never has to match it. The working tree is reviewed where it is.
 	where := repo
 	var callerBefore string
+	var caller *core.Repo             // the caller's checkout, writing objects to a scratch store
+	var indexBefore map[string]string // the caller's index
 	if spec.To != "" {
 		dir, err := reviewCheckoutDir()
 		if err != nil {
@@ -275,10 +277,23 @@ func runDiffReview(cmd *cobra.Command, args []string, o diffReview) error {
 		}
 		defer onSignal(cleanup)() // a signal skips defers
 		where = rc
-		// The caller may keep editing, so a change here is reported, not
-		// failed: only the caller can tell their own edits from a reviewer's.
-		if callerBefore, err = repo.Snapshot(ctx); err != nil {
+		// The caller may keep editing, so a change to its files or index is
+		// reported, not failed: only the caller can tell their own edits from
+		// a reviewer's. Compared in a scratch object store, so comparing
+		// writes nothing to the caller's repository.
+		scratch, err := os.MkdirTemp(dir, "scratch-")
+		if err != nil {
+			return usage("%s", err)
+		}
+		defer onSignal(func() { _ = os.RemoveAll(scratch) })()
+		if caller, err = repo.Scratch(ctx, scratch); err != nil {
+			return usage("%s", err)
+		}
+		if callerBefore, err = caller.Snapshot(ctx); err != nil {
 			return usage("snapshot the working tree: %s", err)
+		}
+		if indexBefore, err = repo.Index(ctx); err != nil {
+			return usage("read the index: %s", err)
 		}
 	}
 	stateBefore, err := where.GitState(ctx)
@@ -374,6 +389,8 @@ func runDiffReview(cmd *cobra.Command, args []string, o diffReview) error {
 			doc.Meta.ScopeReason = why
 		case len(joined) > 0:
 			doc.Meta.ScopeReason = strings.Join(joined, ", ") + " did not complete an earlier round, so the whole change is reviewed"
+		case why != "": // shown in full; the replayed baseline still scopes blockers
+			doc.Meta.ScopeReason = why
 		default:
 			diffFrom, deltaMode = *baseline, true
 			doc.Meta.Scope, doc.Meta.ScopeReason = scopeDelta, "only what changed since the last round every reviewer completed"
@@ -405,6 +422,34 @@ func runDiffReview(cmd *cobra.Command, args []string, o diffReview) error {
 	if prior != nil {
 		if lineDelta, err = where.Delta(ctx, prior.Meta.Snapshot, snapshot); err != nil {
 			return usage("%s", err)
+		}
+	}
+	// A fix reaches a finding only through the user's own edits. After a
+	// rebase that touched the finding's file, those are the changes from the
+	// reviewed tree replayed onto the new start, in its line numbering; where
+	// it does not replay, no line of a file the new start touched counts.
+	fixReached := func(f core.Finding) bool { return lineDelta.Reaches(f.File, f.Line) }
+	if moved && len(upstream) > 0 {
+		replayed := ""
+		if baseline != nil && *prior.Meta.Baseline == prior.Meta.Snapshot {
+			replayed = *baseline
+		} else if t, clean, err := repo.Replay(ctx, prior.Meta.From, spec.From, prior.Meta.Snapshot); err == nil && clean {
+			replayed = t
+		}
+		if replayed == "" {
+			fixReached = func(f core.Finding) bool {
+				return lineDelta.Reaches(f.File, f.Line) && !sharePath(upstream, []core.FileChange{{Path: f.File}})
+			}
+		} else {
+			toReplayed, err := where.Delta(ctx, prior.Meta.Snapshot, replayed)
+			if err != nil {
+				return usage("%s", err)
+			}
+			own, err := where.Delta(ctx, replayed, snapshot)
+			if err != nil {
+				return usage("%s", err)
+			}
+			fixReached = func(f core.Finding) bool { return own.Reaches(f.File, toReplayed.MapLine(f.File, f.Line)) }
 		}
 	}
 	var open []core.Finding
@@ -502,16 +547,32 @@ func runDiffReview(cmd *cobra.Command, args []string, o diffReview) error {
 			checkout, short(treeBefore), short(treeAfter)))
 	} else if callerBefore != "" {
 		// Only now, with .git known unchanged: a planted filter would run in this `git add`.
-		if callerAfter, err := repo.Snapshot(ctx); err != nil {
+		if callerAfter, err := caller.Snapshot(ctx); err != nil {
 			checkFailed = true
 		} else if callerAfter != callerBefore {
-			changes, err := repo.ChangedPaths(ctx, callerBefore, callerAfter)
+			changes, err := caller.ChangedPaths(ctx, callerBefore, callerAfter)
 			if err != nil {
 				checkFailed = true
 			}
 			for _, c := range changes {
 				doc.Meta.CheckoutChanged = append(doc.Meta.CheckoutChanged, c.Path)
 			}
+		}
+		// A staged entry lands in the next commit, unreviewed.
+		if indexAfter, err := repo.Index(ctx); err != nil {
+			checkFailed = true
+		} else {
+			for p, e := range indexAfter {
+				if indexBefore[p] != e && !slices.Contains(doc.Meta.CheckoutChanged, p) {
+					doc.Meta.CheckoutChanged = append(doc.Meta.CheckoutChanged, p)
+				}
+			}
+			for p := range indexBefore {
+				if _, ok := indexAfter[p]; !ok && !slices.Contains(doc.Meta.CheckoutChanged, p) {
+					doc.Meta.CheckoutChanged = append(doc.Meta.CheckoutChanged, p)
+				}
+			}
+			slices.Sort(doc.Meta.CheckoutChanged)
 		}
 	}
 	if checkFailed {
@@ -544,9 +605,6 @@ func runDiffReview(cmd *cobra.Command, args []string, o diffReview) error {
 		// The change since the prior round, in the prior snapshot's numbering.
 		// Reached is sticky, so a fix made in a round nobody credited still
 		// counts when a later vote says closed.
-		fixReached := func(f core.Finding) bool {
-			return lineDelta.Reaches(f.File, f.Line) && !sharePath(upstream, []core.FileChange{{Path: f.File}})
-		}
 		carried = core.ReconcilePrior(doc.Data.Findings, votes, fixReached, dismiss)
 	}
 	for i := range carried {
@@ -886,8 +944,13 @@ func sameChange(ctx context.Context, repo *core.Repo, spec core.DiffSpec, prior 
 	if err != nil {
 		return err
 	}
-	// An empty change (all of it reverted) is that change, gone.
-	if len(now) == 0 || sharePath(was, now) {
+	if len(now) == 0 {
+		// Never taken for that change reverted: an unrelated branch with no
+		// change of its own looks the same, and would inherit its closes.
+		return fmt.Errorf("reviewed a change to %s, but this --diff changes nothing; review the branch that holds "+
+			"the change, or drop --prior to start at round 1", quotedPaths(was))
+	}
+	if sharePath(was, now) {
 		return nil
 	}
 	// An amend that only renamed the reviewed files shares no path with them.
@@ -907,9 +970,22 @@ func sameChange(ctx context.Context, repo *core.Repo, spec core.DiffSpec, prior 
 
 // replayBaseline puts the last complete round's tree on this round's new
 // start, as a rebase did to the change, so the delta from it holds only the
-// change's own new edits, not what the new start brought. It returns nil and
-// the reason when the round must review the whole change instead.
+// change's own new edits, not what the new start brought.
+//
+// It returns the replayed tree (nil when the change does not replay) and, when
+// reviewers must see the whole change, why: the replay failed, or the new
+// start touched the change's own files, so the reviewed lines now sit beside
+// code no reviewer saw them with. Even then the replayed tree, when there is
+// one, still decides which lines are the user's own edits.
 func replayBaseline(ctx context.Context, repo *core.Repo, prior *reviewDoc, spec core.DiffSpec, snapshot string, upstream []core.FileChange) (*string, string, error) {
+	moved := fmt.Sprintf("the start moved from %s to %s and ", short(prior.Meta.From), short(spec.From))
+	tree, clean, err := repo.Replay(ctx, prior.Meta.From, spec.From, *prior.Meta.Baseline)
+	if err != nil { // e.g. a git older than 2.40, without merge-tree --merge-base: review more, not less
+		return nil, fmt.Sprintf("%sthe reviewed change could not be replayed onto it (%s), so the whole change is reviewed again", moved, err), nil
+	}
+	if !clean {
+		return nil, moved + "the reviewed change does not apply cleanly to it, so the whole change is reviewed again", nil
+	}
 	reviewed, err := repo.ChangedPaths(ctx, prior.Meta.From, *prior.Meta.Baseline)
 	if err != nil {
 		return nil, "", err
@@ -918,8 +994,6 @@ func replayBaseline(ctx context.Context, repo *core.Repo, prior *reviewDoc, spec
 	if err != nil {
 		return nil, "", err
 	}
-	// Where the new start touched the change's own files, the reviewed lines
-	// now sit in code no reviewer saw them beside.
 	var touched []core.FileChange
 	for _, u := range upstream {
 		if sharePath([]core.FileChange{u}, reviewed) || sharePath([]core.FileChange{u}, current) {
@@ -927,17 +1001,8 @@ func replayBaseline(ctx context.Context, repo *core.Repo, prior *reviewDoc, spec
 		}
 	}
 	if len(touched) > 0 {
-		return nil, fmt.Sprintf("the start moved from %s to %s and the new start changed files this change touches (%s), "+
-			"so the whole change is reviewed again", short(prior.Meta.From), short(spec.From), quotedPaths(touched)), nil
-	}
-	tree, clean, err := repo.Replay(ctx, prior.Meta.From, spec.From, *prior.Meta.Baseline)
-	if err != nil { // e.g. a git older than 2.40, without merge-tree --merge-base: review more, not less
-		return nil, fmt.Sprintf("the start moved from %s to %s and the reviewed change could not be replayed onto it (%s), "+
-			"so the whole change is reviewed again", short(prior.Meta.From), short(spec.From), err), nil
-	}
-	if !clean {
-		return nil, fmt.Sprintf("the start moved from %s to %s and the reviewed change does not apply cleanly to it, "+
-			"so the whole change is reviewed again", short(prior.Meta.From), short(spec.From)), nil
+		return &tree, fmt.Sprintf("%sthe new start changed files this change touches (%s), so the whole change is shown again; "+
+			"only lines you changed since can raise blockers", moved, quotedPaths(touched)), nil
 	}
 	return &tree, "", nil
 }
@@ -956,17 +1021,17 @@ func staleRange(ctx context.Context, repo *core.Repo, diff string, spec core.Dif
 	if err != nil {
 		return err
 	}
+	toHead, endsAtHead := diff+"..HEAD", false
+	if before, after, ok := strings.Cut(diff, "..."); ok {
+		toHead, endsAtHead = before+"...HEAD", after == "" || after == "HEAD"
+	} else if before, after, ok := strings.Cut(diff, ".."); ok {
+		toHead, endsAtHead = before+"..HEAD", after == "" || after == "HEAD"
+	}
 	var changes []core.FileChange
 	var next string
 	if head != snapshot {
 		if changes, err = repo.ChangedPaths(ctx, snapshot, head); err != nil {
 			return err
-		}
-		toHead := diff + "..HEAD"
-		if before, _, ok := strings.Cut(diff, "..."); ok {
-			toHead = before + "...HEAD"
-		} else if before, _, ok := strings.Cut(diff, ".."); ok {
-			toHead = before + "..HEAD"
 		}
 		next = "to review the commits made since, end the range at HEAD: --diff " + toHead
 	} else {
@@ -975,6 +1040,9 @@ func staleRange(ctx context.Context, repo *core.Repo, diff string, spec core.Dif
 			return err
 		}
 		next = "commit your fix (a range reviews commits only), then rerun this command"
+		if !endsAtHead {
+			next = "commit your fix (a range reviews commits only), then end the range at HEAD: --diff " + toHead
+		}
 	}
 	return fmt.Errorf("--diff %s: nothing in it changed since round %d, so no reviewer would look at anything, but your "+
 		"checkout has moved on from %s (%s). To go on, %s; or review the working tree: --diff %s; or, to only dismiss "+

@@ -107,10 +107,12 @@ func onSignal(f func()) func() {
 	cleanups.fns[id] = run
 	cleanups.Unlock()
 	return func() {
+		// Run before unregistering: a signal meanwhile then waits on this
+		// same run (sync.Once) instead of exiting halfway through it.
+		run()
 		cleanups.Lock()
 		delete(cleanups.fns, id)
 		cleanups.Unlock()
-		run()
 	}
 }
 

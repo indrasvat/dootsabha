@@ -257,6 +257,29 @@ func TestCheckoutForReviewReadsTheEndAndNeverTouchesTheRepo(t *testing.T) {
 	}
 }
 
+func TestCheckoutForReviewBorrowsObjectsFromEnvironmentAlternates(t *testing.T) {
+	ctx := context.Background()
+	source := newRepoT(t)
+	end := gitT(t, source, "rev-parse", "HEAD")
+	// A repository that only sees the commit through the environment, as a
+	// wrapper exporting GIT_ALTERNATE_OBJECT_DIRECTORIES arranges.
+	caller := t.TempDir()
+	gitT(t, caller, "init", "-q", "-b", "main")
+	t.Setenv("GIT_ALTERNATE_OBJECT_DIRECTORIES", filepath.Join(source, ".git", "objects"))
+	repo, err := OpenRepo(ctx, caller)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rc, cleanup, err := repo.CheckoutForReview(ctx, t.TempDir(), end)
+	if err != nil {
+		t.Fatalf("CheckoutForReview of an object reached only through the environment: %v", err)
+	}
+	defer cleanup()
+	if _, err := os.Stat(filepath.Join(rc.Root, "bank.go")); err != nil {
+		t.Errorf("the review checkout is missing the commit's files: %v", err)
+	}
+}
+
 func TestCheckoutForReviewIgnoresTheCallersSparseCheckout(t *testing.T) {
 	ctx := context.Background()
 	dir := newRepoT(t)
