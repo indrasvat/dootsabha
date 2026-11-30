@@ -237,6 +237,10 @@ All 4 items addressed in PRD v1.6.
   longer matters. Rounds follow amends, squashes and rebases onto a newer start
   (replayed with `git merge-tree`); `meta.scope` says full or delta, and why. A rerun
   range that would review nothing exits 2 naming `--diff A..HEAD` (#50).
+- A close voted in a round where a reviewer failed is held as `unverified` until a
+  complete round confirms it; a no-change round re-asks unverified findings (#48).
+  A SIGPIPE exit removes the range checkout; exported alternates resolve as git
+  resolves them (#52).
 
 ### What Works End-to-End (712)
 

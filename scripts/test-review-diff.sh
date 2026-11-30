@@ -470,6 +470,75 @@ MOCK_CODEX_REVIEW=$(answer "" '{"id":"f1","status":"closed","evidence":"bank.go:
 check "a close after a timed-out round counts: the reviewer saw the fix since the baseline" \
   '[ "$(rc retry2)" = 4 ] && [ "$(q retry3 '"'"'.data.findings[]|select(.id=="f1").status'"'"')" = closed ] && [ "$(q retry3 .data.verdict)" = SHIP ]'
 
+# A close voted in a round a reviewer failed, then the fix discarded (#48).
+fixture held
+MOCK_CODEX_REVIEW=$(answer "$P1") run h1 --diff main --reviewers codex,grok
+cp "$OUT/h1.json" "$W/h1.json"
+printf '\n// guarded\n' >> ledger.go
+MOCK_GROK_FAIL=1 MOCK_CODEX_REVIEW=$(answer "" '{"id":"f1","status":"closed","evidence":"ledger.go:5"}') run h2 --diff main --prior "$W/h1.json"
+cp "$OUT/h2.json" "$W/h2.json"
+check "a close voted in a round a reviewer failed is held as unverified, never SHIP" \
+  '[ "$(rc h2)" = 5 ] && [ "$(q h2 .data.findings[0].status)" = unverified ] && [ "$(q h2 .data.verdict)" != SHIP ]'
+printf 'package bank\n\n// Ledger records transfers.\nvar Entries []int\n' > ledger.go
+MOCK_REVIEW_LOG="$W/log-h3" run h3 --diff main --prior "$W/h2.json"
+cp "$OUT/h3.json" "$W/h3.json"
+check "...and with the fix discarded, the next round asks again and does not SHIP" \
+  '[ -e "$W/log-h3/codex.1.prompt" ] && [ "$(q h3 .data.findings[0].status)" = still_open ] && [ "$(q h3 .data.verdict)" = FIX ]'
+printf '\n// guarded\n' >> ledger.go
+CLOSE1='{"id":"f1","status":"closed","evidence":"ledger.go:5"}'
+MOCK_CODEX_REVIEW=$(answer "" "$CLOSE1") MOCK_GROK_REVIEW=$(answer "" "$CLOSE1") run h4 --diff main --prior "$W/h3.json"
+check "...and a complete round confirms a kept fix: closed, SHIP" '[ "$(q h4 .data.findings[0].status)" = closed ] && [ "$(q h4 .data.verdict)" = SHIP ]'
+
+# A fix confirmed by a complete round, then reverted: the close is asked again (#48 review).
+fixture revert
+MOCK_CODEX_REVIEW=$(answer "$P1") run rv1 --diff main --reviewers codex,grok
+cp "$OUT/rv1.json" "$W/rv1.json"
+printf '\n// guarded\n' >> ledger.go
+MOCK_CODEX_REVIEW=$(answer "" "$CLOSE1") MOCK_GROK_REVIEW=$(answer "" "$CLOSE1") run rv2 --diff main --prior "$W/rv1.json"
+cp "$OUT/rv2.json" "$W/rv2.json"
+printf 'package bank\n\n// Ledger records transfers.\nvar Entries []int\n' > ledger.go
+MOCK_REVIEW_LOG="$W/log-rv3" run rv3 --diff main --prior "$W/rv2.json"
+check "a confirmed fix reverted later: the close is asked again and, with no vote, blocks" \
+  '[ "$(q rv2 .data.findings[0].status)" = closed ] && grep -q "f1 \[P1\]" "$W/log-rv3/codex.1.prompt" && [ "$(q rv3 .data.findings[0].status)" = still_open ] && [ "$(q rv3 .data.verdict)" = FIX ]'
+# A held confirmation whose own round fails stays unverified, and is asked again.
+fixture rehold
+MOCK_CODEX_REVIEW=$(answer "$P1") run rh1 --diff main --reviewers codex,grok
+cp "$OUT/rh1.json" "$W/rh1.json"
+printf '\n// guarded\n' >> ledger.go
+UNV='{"id":"f1","status":"unverified","evidence":"cannot tell"}'
+MOCK_CODEX_REVIEW=$(answer "" "$UNV") MOCK_GROK_REVIEW=$(answer "" "$UNV") run rh2 --diff main --prior "$W/rh1.json"
+cp "$OUT/rh2.json" "$W/rh2.json"
+MOCK_CODEX_FAIL=1 MOCK_GROK_FAIL=1 run rh3 --diff main --prior "$W/rh2.json"
+cp "$OUT/rh3.json" "$W/rh3.json"
+MOCK_CODEX_REVIEW=$(answer "" "$CLOSE1") MOCK_GROK_REVIEW=$(answer "" "$CLOSE1") run rh4 --diff main --prior "$W/rh3.json"
+check "an unverified finding whose re-check round fails stays unverified, and a later complete round closes it" \
+  '[ "$(q rh3 .data.findings[0].status)" = unverified ] && [ "$(q rh4 .data.findings[0].status)" = closed ] && [ "$(q rh4 .data.verdict)" = SHIP ]'
+# A blocker left by a failed round, then the reviewed tree restored exactly: it is asked again, not stuck.
+fixture restore
+MOCK_CODEX_REVIEW=$(answer "$P1") run rs1 --diff main --reviewers codex,grok
+cp "$OUT/rs1.json" "$W/rs1.json"
+printf '\n// guarded\n' >> ledger.go
+MOCK_CODEX_REVIEW=$(answer "" "$CLOSE1") MOCK_GROK_REVIEW=$(answer "" "$CLOSE1") run rs2 --diff main --prior "$W/rs1.json"
+cp "$OUT/rs2.json" "$W/rs2.json"
+cp ledger.go "$W/guarded.go"
+printf 'package bank\n\n// Ledger records transfers.\nvar Entries []int\n' > ledger.go
+MOCK_GROK_FAIL=1 MOCK_CODEX_REVIEW=$(answer "" '{"id":"f1","status":"still_open","evidence":"the guard is gone"}') run rs3 --diff main --prior "$W/rs2.json"
+cp "$OUT/rs3.json" "$W/rs3.json"
+cp "$W/guarded.go" ledger.go
+MOCK_CODEX_REVIEW=$(answer "" "$CLOSE1") MOCK_GROK_REVIEW=$(answer "" "$CLOSE1") run rs4 --diff main --prior "$W/rs3.json"
+check "a blocker from a failed round on a tree restored to the reviewed one is asked again and can close" \
+  '[ "$(q rs3 .data.findings[0].status)" = still_open ] && [ "$(q rs4 .data.findings[0].status)" = closed ] && [ "$(q rs4 .data.verdict)" = SHIP ]'
+
+# A range review whose stdout reader is gone dies by SIGPIPE (#52).
+fixture pipe
+git checkout -q -b topic && g commit -qam "the change" && git checkout -q main
+mkdir -p "$W/pipehome"
+set +e
+HOME="$W/pipehome" XDG_CACHE_HOME="$W/pipehome/.cache" MOCK_CODEX_DELAY=2 "$BINARY" review --diff main..topic --reviewers codex --json 2>/dev/null | true
+set -e
+check "a range review killed by SIGPIPE leaves no checkout behind" \
+  '[ -n "$(find "$W/pipehome" -type d -name checkouts)" ] && [ -z "$(find "$W/pipehome" -path "*/checkouts/*" -prune)" ]'
+
 echo
 echo "review --diff: $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]

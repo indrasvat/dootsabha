@@ -212,7 +212,7 @@ func runDiffReview(cmd *cobra.Command, args []string, o diffReview) error {
 		doc.Meta.Round = prior.Meta.Round + 1
 		doc.Meta.LastID = prior.Meta.LastID
 		doc.Data.Brief = prior.Data.Brief
-		doc.Data.Findings = prior.Data.Findings
+		doc.Data.Findings = slices.Clone(prior.Data.Findings) // statuses change below; the prior stays as read
 	}
 	if doc.Meta.Round > maxRounds {
 		// The verdict stands as the last round left it.
@@ -460,6 +460,17 @@ func runDiffReview(cmd *cobra.Command, args []string, o diffReview) error {
 			fixReached = func(f core.Finding) bool { return own.Reaches(f.File, toReplayed.MapLine(f.File, f.Line)) }
 		}
 	}
+	// A closed finding whose place this round's change came near is asked
+	// again: the change may undo its fix, and with no vote it blocks again.
+	for i, f := range doc.Data.Findings {
+		if f.Status == core.StatusClosed && lineDelta.Reaches(f.File, f.Line) {
+			doc.Data.Findings[i].Status = core.StatusUnverified
+		}
+	}
+	asked := map[string]string{} // each finding's status as this round asks about it
+	for _, f := range doc.Data.Findings {
+		asked[f.ID] = f.Status
+	}
 	var open []core.Finding
 	for _, f := range doc.Data.Findings {
 		if core.Unresolved(f) && dismiss[f.ID] == "" {
@@ -487,14 +498,17 @@ func runDiffReview(cmd *cobra.Command, args []string, o diffReview) error {
 	reports := make([]core.NamedReport, len(reviewers))
 	entries := make([]reviewerEntry, len(reviewers))
 	callErrs := make([]error, len(reviewers))
-	skipCalls := deltaMode && strings.TrimSpace(diff) == ""
-	if skipCalls && len(dismiss) == 0 && spec.To != "" {
+	emptyDelta := deltaMode && strings.TrimSpace(diff) == ""
+	if emptyDelta && len(dismiss) == 0 && spec.To != "" {
 		// Rerunning a range whose end did not move reviews nothing and exits 0,
 		// which reads as "the fix was reviewed". Say what to run instead.
 		if err := staleRange(ctx, repo, o.diff, spec, snapshot, prior.Meta.Round); err != nil {
 			return usage("%s", err)
 		}
 	}
+	// An empty delta skips reviewers only when nothing is left to decide: an
+	// unresolved finding on a tree restored to the baseline is asked again.
+	skipCalls := emptyDelta && len(open) == 0
 	if skipCalls {
 		doc.Meta.ScopeReason = "nothing changed since the last round every reviewer completed, so no reviewer ran"
 		for i, name := range reviewers {
@@ -645,6 +659,20 @@ func runDiffReview(cmd *cobra.Command, args []string, o diffReview) error {
 		doc.Data.OutOfScope = outOfScope
 	}
 	reviewerFailed := doc.Meta.TreeChanged || checkFailed || slices.ContainsFunc(callErrs, func(e error) bool { return e != nil })
+	if reviewerFailed && prior != nil {
+		// A failed round cannot confirm a close; its baseline does not advance
+		// (#48). Its closes, and what it was asked to re-check but no vote came
+		// for, stay unverified until a complete round decides them.
+		for i, f := range doc.Data.Findings {
+			was, ok := asked[f.ID]
+			switch {
+			case !ok || !core.Unresolved(core.Finding{Status: was}):
+			case f.Status == core.StatusClosed,
+				f.Status == core.StatusStillOpen && was == core.StatusUnverified && len(f.Votes) == 0:
+				doc.Data.Findings[i].Status = core.StatusUnverified
+			}
+		}
+	}
 	doc.Data.Verdict = core.ComputeVerdict(doc.Data.Findings, failOn, reviewerFailed)
 	// The baseline advances only past a round every reviewer completed.
 	switch {
