@@ -134,40 +134,42 @@ func TestResolveDiffSpec(t *testing.T) {
 }
 
 // A range follows a fix commit only when the tree a prior round reviewed is a
-// commit inside it (issue #47).
-func TestRangeHasTreeFindsTheReviewedCommit(t *testing.T) {
+// commit the new end descends from (issue #47), wherever the range starts.
+func TestHistoryHasTreeFindsTheReviewedCommit(t *testing.T) {
 	ctx := context.Background()
 	dir := newRepoT(t)
 	base := gitT(t, dir, "rev-parse", "HEAD")
-	writeT(t, dir, "bank.go", "package bank\n\nfunc Transfer() { _ = 1 }\n")
-	gitT(t, dir, "commit", "-qam", "the change")
+	commit := func(msg string) string {
+		writeT(t, dir, "bank.go", "package bank\n\nfunc Transfer() { _ = \""+msg+"\" }\n")
+		gitT(t, dir, "commit", "-qam", msg)
+		return gitT(t, dir, "rev-parse", "HEAD")
+	}
+	b := commit("B")
 	reviewed := gitT(t, dir, "rev-parse", "HEAD^{tree}")
-	writeT(t, dir, "bank.go", "package bank\n\nfunc Transfer() { _ = 2 }\n")
-	gitT(t, dir, "commit", "-qam", "the fix")
-	fix := gitT(t, dir, "rev-parse", "HEAD")
-	// A range that rolls back: main moved on past B, and A..B reviewed the
-	// undoing of that. The fix on B must still count as B moved on.
-	gitT(t, dir, "checkout", "-q", "-b", "later", fix+"^")
-	writeT(t, dir, "later.go", "package bank\n")
-	gitT(t, dir, "add", "later.go")
-	gitT(t, dir, "commit", "-qm", "later")
-	later := gitT(t, dir, "rev-parse", "HEAD")
-	gitT(t, dir, "checkout", "-q", "--orphan", "unrelated")
-	gitT(t, dir, "commit", "-qm", "unrelated")
-	unrelated := gitT(t, dir, "rev-parse", "HEAD")
+	d := commit("D")
+	commit("A") // main: B → D → A, so A..B reviews a rollback past D
+	gitT(t, dir, "checkout", "-q", "-b", "fix", d)
+	fixOnD := commit("C")
+	gitT(t, dir, "checkout", "-q", "-b", "fix-on-b", b)
+	fixOnB := commit("C on B")
+	gitT(t, dir, "checkout", "-q", "-b", "sibling", base)
+	sibling := commit("elsewhere")
+	gitT(t, dir, "checkout", "-q", "--orphan", "orphan")
+	orphan := commit("orphan")
 	repo, _ := OpenRepo(ctx, dir)
 
 	for _, c := range []struct {
-		from, to, tree string
-		want           bool
+		name, to string
+		want     bool
 	}{
-		{base, fix, reviewed, true},       // B is inside A..C
-		{later, fix, reviewed, true},      // a rollback range: B is the merge base, still B moved on
-		{base, base, reviewed, false},     // B is not there yet
-		{unrelated, fix, reviewed, false}, // no common history: not one change
+		{"a fix committed on B", fixOnB, true},
+		{"a fix on a descendant of B, past the merge base with A", fixOnD, true},
+		{"B itself, respelt", b, true},
+		{"a branch from the base that never had B", sibling, false},
+		{"another line of history", orphan, false},
 	} {
-		if got, err := repo.RangeHasTree(ctx, c.from, c.to, c.tree); err != nil || got != c.want {
-			t.Errorf("RangeHasTree(%.7s..%.7s, %.7s) = %v, %v; want %v", c.from, c.to, c.tree, got, err, c.want)
+		if got, err := repo.HistoryHasTree(ctx, c.to, reviewed); err != nil || got != c.want {
+			t.Errorf("%s: HistoryHasTree = %v, %v; want %v", c.name, got, err, c.want)
 		}
 	}
 }

@@ -571,7 +571,7 @@ reviewers, fail-on, max-rounds and the brief from `--prior` unless given.
 - [x] FR-REV-09: no reviewer's argv contains the diff or prompt
 - [x] FR-REV-10: a close needs the fix to reach within 10 lines of the finding; an unmentioned finding stays `still_open`
 - [x] FR-REV-14: a round a reviewer missed does not advance the baseline; a moved base, a refused prior or a range not checked out exits 2, and the last names the paths that differ
-- [x] FR-REV-16: a round may move a range's end to a commit that contains what the prior round reviewed (`A..B`, then `A..C`); it reviews `B..C` when every reviewer completed `A..B`, else the change since the last complete round (issue #47)
+- [x] FR-REV-16: a round may move a range's end to a commit that contains what the prior round reviewed (`A..B`, then `A..C`); it reviews `B..C` when every reviewer completed `A..B` and none was added, else the change since the last round that covered them (issue #47)
 - [x] FR-REV-15: the tree check covers `.git` (this checkout's HEAD and index; config, hooks, info); dootsabha's git runs with hooks off; agy runs in an empty scratch directory
 - [x] FR-REV-11: round 2+ new findings off the fix's lines are `out_of_scope` and never block
 - [x] FR-REV-12: a round past `--max-rounds` exits 2 with `meta.stopped: "round_cap"` and calls no agent

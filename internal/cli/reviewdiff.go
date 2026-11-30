@@ -253,7 +253,7 @@ func runDiffReview(cmd *cobra.Command, args []string, o diffReview) error {
 			in := false
 			for _, tree := range []*string{&prior.Meta.Snapshot, prior.Meta.Baseline} {
 				if tree != nil && !in {
-					if in, err = repo.RangeHasTree(ctx, spec.From, end, *tree); err != nil {
+					if in, err = repo.HistoryHasTree(ctx, end, *tree); err != nil {
 						return usage("--prior %s: %s", o.prior, err)
 					}
 				}

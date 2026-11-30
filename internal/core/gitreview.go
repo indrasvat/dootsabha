@@ -350,26 +350,16 @@ func digestPath(b *strings.Builder, path string, depth int) error {
 	return nil
 }
 
-// RangeHasTree reports whether tree is the tree of a commit between the merge
-// base of from and to, inclusive, and to: whether a change already reviewed as
-// that tree is now history under to. from and to are resolved revisions.
+// HistoryHasTree reports whether tree is the tree of a commit to descends
+// from (to included): whether a change already reviewed as that tree is now
+// history under to. to is a resolved revision.
 //
-// It walks from the merge base, not from from: a range that rolls back (to an
-// ancestor of from) has no commits in from..to at all.
-func (r *Repo) RangeHasTree(ctx context.Context, from, to, tree string) (bool, error) {
-	res, err := r.run(ctx, nil, true, "merge-base", from, to)
-	switch {
-	case err != nil:
-		return false, fmt.Errorf("git merge-base: %w", err)
-	case res.ExitCode == 1:
-		return false, nil // no common history: not one change
-	case res.ExitCode != 0:
-		return false, fmt.Errorf("git merge-base: %s", strings.TrimSpace(string(res.Stderr)))
-	}
-	base := strings.TrimSpace(string(res.Stdout))
+// It walks all of to's history, not from..to: a range that rolls back, or
+// starts on another line of history, leaves the reviewed commit outside it.
+func (r *Repo) HistoryHasTree(ctx context.Context, to, tree string) (bool, error) {
 	// Each commit prints as "commit <sha>" then its tree; a tree never
 	// equals a commit's sha, so the header lines cannot match.
-	out, err := r.git(ctx, nil, "rev-list", "--format=%T", to, "--not", base+"^@", "--")
+	out, err := r.git(ctx, nil, "rev-list", "--format=%T", to, "--")
 	if err != nil {
 		return false, err
 	}
