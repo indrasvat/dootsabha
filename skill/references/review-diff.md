@@ -86,7 +86,7 @@ and states the size. Narrow `--diff`, or review in parts.
 | `open` | raised this round | yes |
 | `still_open` | a reviewer said so, nobody mentioned it, or a reviewer said `closed` but the fix did not come within 10 lines of the finding | yes |
 | `closed` | a reviewer said `closed`, and `reached` is true: some round's change since the finding was raised came within 10 lines of it, or deleted its file | no |
-| `unverified` | every reviewer that mentioned it said it cannot tell | makes the verdict `INCOMPLETE` |
+| `unverified` | every reviewer that mentioned it said it cannot tell, or it was closed in a round where a reviewer failed (held until a complete round confirms the close) | makes the verdict `INCOMPLETE` |
 | `dismissed` | `--dismiss` | no, in every later round |
 
 Votes combine as: any `still_open` wins, then `closed` (subject to the 10-line
@@ -105,8 +105,9 @@ moves them through the change since the last.
 - A file changed with no text lines (a mode change, a binary) is in the diff,
   but no line of it counts as touched.
 - `out_of_scope[]` is per round. It is shown, never blocks, and does not carry over.
-- A round with no change since the prior one calls no agent. The statuses are
-  recomputed, and `--dismiss` applied, so a dismiss-only round is free.
+- A round with no change since the prior one calls no agent, unless a finding is
+  `unverified`: reviewers then re-check it against the files as they are. The
+  statuses are recomputed and `--dismiss` applied, so a dismiss-only round is free.
 
 ## Following a change
 
@@ -117,6 +118,7 @@ moves them through the change since the last.
 | rebased onto a start that changed **the change's own** files | `scope: "full"`: the whole change is shown again; only lines you changed since can raise blockers or close findings |
 | pointed `--prior` at another change (no file in common, reviewed tree not in its history) | exit 2 |
 | reran a range whose end did not move while your checkout moved on | exit 2, naming the `--diff` to run |
+| rebased onto a start that renamed a finding's file | the finding can't close at its old path; dismiss it with the reason |
 
 ## Where reviewers read
 

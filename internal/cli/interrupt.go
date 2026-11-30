@@ -153,6 +153,7 @@ func exitBecause(code int, sig os.Signal) {
 			interrupted.Store(true)
 		}
 		core.StopAll(agentStopGrace, hurry)
+		runCleanups() // os.Exit skips the command's defers (a SIGPIPE comes here)
 		endProgress(code, sig)
 		os.Exit(code)
 	})

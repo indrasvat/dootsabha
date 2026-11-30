@@ -301,6 +301,48 @@ func TestScratchReadsARepositoryWhosePathHoldsTheListSeparator(t *testing.T) {
 	}
 }
 
+func TestCheckoutForReviewFollowsRelativeAndQuotedAlternates(t *testing.T) {
+	ctx := context.Background()
+	isolateGitEnv(t)
+	for _, c := range []struct {
+		name, source string
+		entry        func(caller, objects string) string
+	}{
+		{"relative", "src", func(caller, objects string) string { rel, _ := filepath.Rel(caller, objects); return rel }},
+		{"C-quoted", "src" + string(os.PathListSeparator) + "x", func(_, objects string) string { return `"` + objects + `"` }},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			root := t.TempDir()
+			source := filepath.Join(root, c.source)
+			caller := filepath.Join(root, "caller")
+			for _, d := range []string{source, caller} {
+				if err := os.Mkdir(d, 0o755); err != nil {
+					t.Fatal(err)
+				}
+				gitT(t, d, "init", "-q", "-b", "main")
+			}
+			writeT(t, source, "bank.go", "package bank\n")
+			gitT(t, source, "add", "bank.go")
+			gitT(t, source, "commit", "-qm", "base")
+			end := gitT(t, source, "rev-parse", "HEAD")
+			entry := c.entry(caller, filepath.Join(source, ".git", "objects"))
+			t.Setenv("GIT_ALTERNATE_OBJECT_DIRECTORIES", entry)
+			repo, err := OpenRepo(ctx, caller)
+			if err != nil {
+				t.Fatal(err)
+			}
+			rc, cleanup, err := checkoutT(t, repo, end)
+			if err != nil {
+				t.Fatalf("CheckoutForReview with GIT_ALTERNATE_OBJECT_DIRECTORIES=%s: %v", entry, err)
+			}
+			defer cleanup()
+			if _, err := os.Stat(filepath.Join(rc.Root, "bank.go")); err != nil {
+				t.Errorf("the review checkout is missing the commit's files: %v", err)
+			}
+		})
+	}
+}
+
 func TestCheckoutForReviewIgnoresTheCallersSparseCheckout(t *testing.T) {
 	ctx := context.Background()
 	dir := newRepoT(t)

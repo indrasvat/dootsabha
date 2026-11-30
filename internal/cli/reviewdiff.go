@@ -487,7 +487,11 @@ func runDiffReview(cmd *cobra.Command, args []string, o diffReview) error {
 	reports := make([]core.NamedReport, len(reviewers))
 	entries := make([]reviewerEntry, len(reviewers))
 	callErrs := make([]error, len(reviewers))
-	skipCalls := deltaMode && strings.TrimSpace(diff) == ""
+	// Nothing changed and nothing to confirm: no reviewer runs. An unverified
+	// finding, a close held from a round a reviewer failed among them, is
+	// always asked again, or a fix since discarded could leave it standing.
+	skipCalls := deltaMode && strings.TrimSpace(diff) == "" &&
+		!slices.ContainsFunc(open, func(f core.Finding) bool { return f.Status == core.StatusUnverified })
 	if skipCalls && len(dismiss) == 0 && spec.To != "" {
 		// Rerunning a range whose end did not move reviews nothing and exits 0,
 		// which reads as "the fix was reviewed". Say what to run instead.
@@ -645,6 +649,17 @@ func runDiffReview(cmd *cobra.Command, args []string, o diffReview) error {
 		doc.Data.OutOfScope = outOfScope
 	}
 	reviewerFailed := doc.Meta.TreeChanged || checkFailed || slices.ContainsFunc(callErrs, func(e error) bool { return e != nil })
+	if reviewerFailed && prior != nil {
+		// A close voted in a round a reviewer failed is held as unverified: the
+		// round advances no baseline, so a later empty delta would otherwise let
+		// it stand on a fix since discarded (#48). A complete round confirms it.
+		for i, f := range doc.Data.Findings {
+			was := slices.IndexFunc(prior.Data.Findings, func(p core.Finding) bool { return p.ID == f.ID })
+			if f.Status == core.StatusClosed && was >= 0 && core.Unresolved(prior.Data.Findings[was]) {
+				doc.Data.Findings[i].Status = core.StatusUnverified
+			}
+		}
+	}
 	doc.Data.Verdict = core.ComputeVerdict(doc.Data.Findings, failOn, reviewerFailed)
 	// The baseline advances only past a round every reviewer completed.
 	switch {

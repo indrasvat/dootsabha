@@ -38,10 +38,15 @@ func BuildReviewPrompt(full bool, round int, base, brief, diff string, open []Fi
 			}
 		}
 	}
-	if full {
+	switch {
+	case full:
 		fmt.Fprintf(&b, "\nReview this change (git diff %s):\n\n```diff\n%s\n```\n", base, strings.TrimRight(diff, "\n"))
 		b.WriteString("\nReport every defect the change introduces or exposes.\n")
-	} else {
+	case strings.TrimSpace(diff) == "":
+		// Asked only to confirm closes a round with a failed reviewer could not.
+		b.WriteString("\nNothing changed since the last round every reviewer completed. Re-check each finding above " +
+			"against the files as they are now; report no new findings.\n")
+	default:
 		fmt.Fprintf(&b, "\nThe diff below is ONLY the fix made since the last round:\n\n```diff\n%s\n```\n", strings.TrimRight(diff, "\n"))
 		b.WriteString("\nPut a finding in \"findings\" ONLY if it is on a line this fix changed — a bug the fix itself introduced. " +
 			"Anything else you notice goes in \"notes\"; it does not block.\n")

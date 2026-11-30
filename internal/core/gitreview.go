@@ -495,18 +495,31 @@ func (r *Repo) CheckoutForReview(ctx context.Context, path, commit string) (*Rep
 }
 
 // objectStores lists where this repository's objects live: its object
-// directory (GIT_OBJECT_DIRECTORY when set) and any GIT_ALTERNATE_OBJECT_DIRECTORIES.
-// Alternates listed in the object directory itself are followed by git.
+// directory (GIT_OBJECT_DIRECTORY when set) and every alternate store, as git
+// itself resolved them (`count-objects -v`): an exported
+// GIT_ALTERNATE_OBJECT_DIRECTORIES entry that is relative or C-quoted, and
+// the alternates the object directory lists, all come back absolute.
 func (r *Repo) objectStores(ctx context.Context) ([]string, error) {
 	objects, err := r.git(ctx, nil, "rev-parse", "--path-format=absolute", "--git-path", "objects")
 	if err != nil {
 		return nil, err
 	}
 	stores := []string{strings.TrimSpace(objects)}
-	for _, d := range filepath.SplitList(os.Getenv("GIT_ALTERNATE_OBJECT_DIRECTORIES")) {
-		if d != "" {
-			stores = append(stores, d)
+	out, err := r.git(ctx, nil, "count-objects", "-v")
+	if err != nil {
+		return nil, err
+	}
+	for line := range strings.SplitSeq(out, "\n") {
+		alt, ok := strings.CutPrefix(line, "alternate: ")
+		if !ok {
+			continue
 		}
+		if strings.HasPrefix(alt, `"`) { // git C-quotes an awkward path
+			if alt, err = strconv.Unquote(alt); err != nil {
+				return nil, fmt.Errorf("alternate store %s: %w", line, err)
+			}
+		}
+		stores = append(stores, alt)
 	}
 	return stores, nil
 }
