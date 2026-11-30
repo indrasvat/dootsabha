@@ -9,7 +9,7 @@ Contents: [Flags](#flags) · [The JSON document](#the-json-document) ·
 
 | Flag | Alias | Default | Meaning |
 |---|---|---|---|
-| `--diff <rev\|A..B\|A...B>` | `--antar` | — | The change. A revision compares the working tree (untracked, non-ignored files included); `A..B` and `A...B` compare commits, as in `git diff`. A range is reviewed in a temporary checkout of `B`, so your own checkout does not matter (see [Where reviewers read](#where-reviewers-read)). |
+| `--diff <rev\|A..B\|A...B>` | `--antar` | — | The change. A revision compares the working tree (untracked, non-ignored files included); `A..B` and `A...B` compare commits, as in `git diff`. A range is reviewed in a throwaway checkout of `B`, so your own checkout does not matter (see [Where reviewers read](#where-reviewers-read)). |
 | `--prior <file>` | `--purva` | — | The previous round's `--json` result. Re-checks only the fix since then. `--diff` may change between rounds: the end may move on (`A..B`, then `A..C` or `A..HEAD`), commits may be amended or squashed, and the start may move after a rebase. It must still be the same change: see [Following a change](#following-a-change). |
 | `--reviewers a,b` | `--sameekshak` | `codex,grok` (round 2+: the prior round's) | Any of `claude`, `codex`, `agy`, `grok`, each once. |
 | `--brief <file>` | `--saar` | — (round 2+: the prior round's) | What the change is for and where to look. |
@@ -35,7 +35,7 @@ and states the size. Narrow `--diff`, or review in parts.
     "baseline_reviewers": ["codex", "grok"],
     "scope": "delta", "scope_reason": "only what changed since the last round every reviewer completed",
     "last_id": 7, "diff_bytes": 1840,
-    "fail_on": "P1", "tree_changed": false, "stopped": null, "duration_ms": 41210,
+    "fail_on": "P1", "tree_changed": false, "checkout_changed": [], "stopped": null, "duration_ms": 41210,
     "reviewers": ["codex", "grok"], "providers": {"codex": "ok", "grok": "ok"}
   },
   "data": {
@@ -110,9 +110,6 @@ moves them through the change since the last.
 
 ## Following a change
 
-The delta is a tree diff from the last complete round, so nothing that changed
-between rounds goes unseen, whatever the history.
-
 | Between rounds you | Round N+1 |
 |---|---|
 | committed a fix on top, or amended or squashed | delta: what changed since the reviewed tree |
@@ -123,13 +120,17 @@ between rounds goes unseen, whatever the history.
 
 ## Where reviewers read
 
-A working-tree diff is reviewed in your checkout. A range `A..B` is checked out,
-detached, in a temporary worktree under your cache directory
-(`~/Library/Caches/dootsabha/worktrees`, `~/.cache/dootsabha/worktrees`; never a
-temp dir, where grok's sandbox can write) and removed afterwards. That checkout
-has tracked files only: no submodule contents, no ignored files. If a clean or
-smudge filter makes it differ from `B`, the command exits 2 naming the files. A
-run killed with SIGKILL can leave one behind: delete it, then `git worktree prune`.
+A working-tree diff is reviewed in your checkout. A range `A..B` is checked out
+in a throwaway repository under your cache directory
+(`~/Library/Caches/dootsabha/checkouts`, `~/.cache/dootsabha/checkouts`; never a
+temp dir, where grok's sandbox can write) that borrows your objects read-only
+(git alternates), and deleted afterwards, a signal included. Nothing is written
+to your repository, and its local config, hooks, filters and sparse patterns
+don't apply there; LFS files stay pointers, and submodules and ignored files are
+absent. Your files may change meanwhile: `meta.checkout_changed` lists them, so
+you can tell a reviewer's write from your own. Your `.git` may not: a change to
+its HEAD file (switching branch), config, hooks or info sets `tree_changed`.
+A run killed with SIGKILL can leave a checkout behind; delete it.
 
 ## Reviewers
 

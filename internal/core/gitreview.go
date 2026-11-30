@@ -275,7 +275,16 @@ func (r *Repo) GitState(ctx context.Context) (string, error) {
 		return "", err
 	}
 	b.WriteString(index)
-	for _, p := range []string{"config", "config.worktree", "info/attributes", "info/exclude", "hooks"} {
+	if err := r.digestGitPaths(ctx, &b, "config", "config.worktree", "info/attributes", "info/exclude", "hooks"); err != nil {
+		return "", err
+	}
+	return b.String(), nil
+}
+
+// digestGitPaths writes a digest of each named file under this checkout's git
+// directory (as `git rev-parse --git-path` resolves it) into b.
+func (r *Repo) digestGitPaths(ctx context.Context, b *strings.Builder, names ...string) error {
+	for _, p := range names {
 		// Resolved without gitBase: its core.hooksPath=/dev/null would make
 		// --git-path hooks answer /dev/null, hiding the real hooks directory.
 		res, err := r.run(ctx, nil, false, "rev-parse", "--git-path", p)
@@ -283,7 +292,7 @@ func (r *Repo) GitState(ctx context.Context) (string, error) {
 			err = fmt.Errorf("%s", strings.TrimSpace(string(res.Stderr)))
 		}
 		if err != nil {
-			return "", fmt.Errorf("git rev-parse --git-path %s: %w", p, err)
+			return fmt.Errorf("git rev-parse --git-path %s: %w", p, err)
 		}
 		path := strings.TrimSpace(string(res.Stdout))
 		if !filepath.IsAbs(path) {
@@ -293,11 +302,11 @@ func (r *Repo) GitState(ctx context.Context) (string, error) {
 		if real, err := filepath.EvalSymlinks(path); err == nil {
 			path = real
 		}
-		if err := digestPath(&b, path, 0); err != nil {
-			return "", err
+		if err := digestPath(b, path, 0); err != nil {
+			return err
 		}
 	}
-	return b.String(), nil
+	return nil
 }
 
 // digestMaxRead caps the bytes read from one file; a larger file is identified
@@ -393,34 +402,65 @@ func (r *Repo) ChangedPaths(ctx context.Context, from, to string) ([]FileChange,
 	return cs, nil
 }
 
-// AddReviewWorktree checks commit out, detached, in a new worktree under dir
-// and returns that checkout and a cleanup that removes it. Reviewers of a range
-// read files there, so the caller's checkout (another branch, untracked files,
+// CheckoutForReview checks commit out in a new, throwaway repository under dir
+// and returns it with a cleanup that deletes it. Reviewers of a range read
+// files there, so the caller's checkout (another branch, untracked files,
 // edits made while the review runs) never has to match the range's end.
 //
-// dir must be outside temp directories: grok's read-only sandbox can still
-// write under them. Hooks stay off (gitBase), so no post-checkout hook runs.
-func (r *Repo) AddReviewWorktree(ctx context.Context, dir, commit string) (*Repo, func(), error) {
+// It writes nothing to this repository: no worktree registration, ref, index
+// or config. The new repository borrows this one's objects read-only through
+// git alternates, so reviewers can still run git log or blame in it. None of
+// this repository's local config, hooks, filters or sparse patterns apply
+// there. dir must be outside temp directories, where grok's read-only sandbox
+// can still write.
+func (r *Repo) CheckoutForReview(ctx context.Context, dir, commit string) (*Repo, func(), error) {
+	// Resolved here: in the new repository a name like HEAD means its own.
+	commit, err := r.commit(ctx, commit)
+	if err != nil {
+		return nil, nil, fmt.Errorf("review checkout: %w", err)
+	}
+	common, err := r.git(ctx, nil, "rev-parse", "--path-format=absolute", "--git-common-dir")
+	if err != nil {
+		return nil, nil, fmt.Errorf("review checkout: %w", err)
+	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return nil, nil, fmt.Errorf("review worktree: %w", err)
+		return nil, nil, fmt.Errorf("review checkout: %w", err)
 	}
 	path, err := os.MkdirTemp(dir, "review-")
 	if err != nil {
-		return nil, nil, fmt.Errorf("review worktree: %w", err)
+		return nil, nil, fmt.Errorf("review checkout: %w", err)
 	}
-	cleanup := func() {
-		// The review's context may be over by now; removal still has to run.
-		c, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
-		_, _ = r.git(c, nil, "worktree", "remove", "--force", "--force", path)
-		_ = os.RemoveAll(path)
-		_, _ = r.git(c, nil, "worktree", "prune")
-	}
-	if _, err := r.git(ctx, nil, "worktree", "add", "--detach", "--quiet", path, commit); err != nil {
+	cleanup := func() { _ = os.RemoveAll(path) }
+	fail := func(err error) (*Repo, func(), error) {
 		cleanup()
-		return nil, nil, fmt.Errorf("review worktree: %w", err)
+		return nil, nil, fmt.Errorf("review checkout: %w", err)
 	}
-	return &Repo{Root: path}, cleanup, nil
+	rc := &Repo{Root: path}
+	// --template= copies no hooks from a template directory.
+	if _, err := rc.git(ctx, nil, "init", "--quiet", "--template="); err != nil {
+		return fail(err)
+	}
+	alt := filepath.Join(path, ".git", "objects", "info", "alternates")
+	if err := os.WriteFile(alt, []byte(filepath.Join(strings.TrimSpace(common), "objects")+"\n"), 0o600); err != nil {
+		return fail(err)
+	}
+	// LFS files stay pointers: the borrowed store has no LFS objects to fetch.
+	if _, err := rc.git(ctx, []string{"GIT_LFS_SKIP_SMUDGE=1"}, "checkout", "--quiet", "--detach", commit); err != nil {
+		return fail(err)
+	}
+	return rc, cleanup, nil
+}
+
+// PointerState digests what of this checkout's .git a reviewer must never
+// change, while the caller is free to keep working in it: the HEAD file (where
+// the next commit goes) and the config, hooks and info files git runs or reads.
+// Unlike GitState it ignores the index, the files and the commit HEAD names.
+func (r *Repo) PointerState(ctx context.Context) (string, error) {
+	var b strings.Builder
+	if err := r.digestGitPaths(ctx, &b, "HEAD", "config", "config.worktree", "info/attributes", "info/exclude", "hooks"); err != nil {
+		return "", err
+	}
+	return b.String(), nil
 }
 
 // Replay applies the change from..tree onto newFrom, as a rebase would, and

@@ -68,16 +68,19 @@ type reviewDiffMeta struct {
 	BaselineReviewers []string `json:"baseline_reviewers"`
 	// Scope is what reviewers were shown: the whole change ("full") or only
 	// what changed since the baseline ("delta"); ScopeReason says why.
-	Scope       string            `json:"scope"`
-	ScopeReason string            `json:"scope_reason"`
-	LastID      int               `json:"last_id"` // highest finding number ever assigned in this loop
-	DiffBytes   int               `json:"diff_bytes"`
-	FailOn      string            `json:"fail_on"`
-	TreeChanged bool              `json:"tree_changed"`
-	Stopped     *string           `json:"stopped"`
-	DurationMs  int64             `json:"duration_ms"`
-	Reviewers   []string          `json:"reviewers"`
-	Providers   map[string]string `json:"providers"`
+	Scope       string `json:"scope"`
+	ScopeReason string `json:"scope_reason"`
+	LastID      int    `json:"last_id"` // highest finding number ever assigned in this loop
+	DiffBytes   int    `json:"diff_bytes"`
+	FailOn      string `json:"fail_on"`
+	TreeChanged bool   `json:"tree_changed"`
+	// CheckoutChanged lists files of the caller's own checkout that changed
+	// while a range was reviewed elsewhere: the caller's edits, or a reviewer's.
+	CheckoutChanged []string          `json:"checkout_changed"`
+	Stopped         *string           `json:"stopped"`
+	DurationMs      int64             `json:"duration_ms"`
+	Reviewers       []string          `json:"reviewers"`
+	Providers       map[string]string `json:"providers"`
 }
 
 type reviewDiffData struct {
@@ -256,23 +259,35 @@ func runDiffReview(cmd *cobra.Command, args []string, o diffReview) error {
 		}
 	}
 
-	// A range is reviewed in a worktree of its end, so the caller's checkout
-	// (another branch, untracked files, edits made while reviewers run) never
-	// has to match it. The working tree is reviewed where it is.
+	// A range is reviewed in a throwaway checkout of its end, so the caller's
+	// checkout (another branch, untracked files, edits made while reviewers
+	// run) never has to match it. The working tree is reviewed where it is.
 	where := repo
+	var callerBefore string
 	if spec.To != "" {
-		dir, err := reviewWorktreeDir()
+		dir, err := reviewCheckoutDir()
 		if err != nil {
 			return usage("%s", err)
 		}
-		wt, cleanup, err := repo.AddReviewWorktree(ctx, dir, spec.To)
+		rc, cleanup, err := repo.CheckoutForReview(ctx, dir, spec.To)
 		if err != nil {
 			return usage("%s", err)
 		}
-		defer cleanup()
-		where = wt
+		defer onSignal(cleanup)() // a signal skips defers
+		where = rc
+		// The caller may keep editing, so a change here is reported, not
+		// failed: only the caller can tell their own edits from a reviewer's.
+		if callerBefore, err = repo.Snapshot(ctx); err != nil {
+			return usage("snapshot the working tree: %s", err)
+		}
 	}
 	stateBefore, err := where.GitState(ctx)
+	if err != nil {
+		return usage("read the repository's state: %s", err)
+	}
+	// The caller's .git must not change at all: a reviewer rewriting its HEAD,
+	// config or hooks would redirect the next commit or plant code to run.
+	pointerBefore, err := repo.PointerState(ctx)
 	if err != nil {
 		return usage("read the repository's state: %s", err)
 	}
@@ -300,7 +315,9 @@ func runDiffReview(cmd *cobra.Command, args []string, o diffReview) error {
 	}
 	doc.Meta.Snapshot = snapshot
 
-	if prior != nil && (moved || prior.Meta.Base != o.diff && !bothWorkingTree(spec, prior)) {
+	// Two working-tree rounds are one review however the start is spelt.
+	bothWorkingTree := prior != nil && spec.To == "" && !strings.Contains(prior.Meta.Base, "..")
+	if prior != nil && (moved || prior.Meta.Base != o.diff && !bothWorkingTree) {
 		if err := sameChange(ctx, repo, spec, prior, snapshot, moved); err != nil {
 			return usage("--prior %s %s", o.prior, err)
 		}
@@ -446,7 +463,11 @@ func runDiffReview(cmd *cobra.Command, args []string, o diffReview) error {
 	if where != repo {
 		checkout = "the checkout of " + short(spec.To) + " reviewers read"
 	}
-	if stateAfter, err := where.GitState(ctx); err != nil {
+	if pointerAfter, err := repo.PointerState(ctx); err != nil {
+		checkFailed = true
+	} else if pointerAfter != pointerBefore {
+		tamper("your checkout's HEAD file, or git's config, hooks or info files, changed while reviewers ran; inspect .git before trusting it")
+	} else if stateAfter, err := where.GitState(ctx); err != nil {
 		checkFailed = true
 	} else if stateAfter != stateBefore {
 		// Not snapshotting again: a filter or hook planted in .git/config
@@ -457,9 +478,23 @@ func runDiffReview(cmd *cobra.Command, args []string, o diffReview) error {
 	} else if treeAfter != treeBefore {
 		tamper(fmt.Sprintf("%s changed while reviewers ran (%s → %s); inspect `git status` before trusting it",
 			checkout, short(treeBefore), short(treeAfter)))
+	} else if callerBefore != "" {
+		// Only now, with .git known unchanged: a planted filter would run in this `git add`.
+		if callerAfter, err := repo.Snapshot(ctx); err != nil {
+			checkFailed = true
+		} else if callerAfter != callerBefore {
+			changes, err := repo.ChangedPaths(ctx, callerBefore, callerAfter)
+			if err != nil {
+				checkFailed = true
+			}
+			for _, c := range changes {
+				doc.Meta.CheckoutChanged = append(doc.Meta.CheckoutChanged, c.Path)
+			}
+		}
 	}
 	if checkFailed {
 		msg := "could not check the working tree after the review; treat it as possibly changed"
+		doc.Meta.TreeChanged = true // possibly: a caller must inspect it either way
 		outcome.Fail("working-tree", errors.New(msg))
 		doc.Errors = append(doc.Errors, reviewError{Stage: "tree_check", Kind: "provider", Message: msg})
 	}
@@ -778,6 +813,9 @@ func emitReviewDoc(doc *reviewDoc) error {
 	if doc.Meta.BaselineReviewers == nil {
 		doc.Meta.BaselineReviewers = []string{}
 	}
+	if doc.Meta.CheckoutChanged == nil {
+		doc.Meta.CheckoutChanged = []string{}
+	}
 	markJSONWritten()
 	enc := json.NewEncoder(os.Stdout)
 	enc.SetIndent("", "  ")
@@ -792,12 +830,6 @@ func short(sha string) string {
 		return sha[:10]
 	}
 	return sha
-}
-
-// bothWorkingTree reports whether this round and the prior one both review the
-// working tree: one review however the start is spelt.
-func bothWorkingTree(spec core.DiffSpec, prior *reviewDoc) bool {
-	return spec.To == "" && !strings.Contains(prior.Meta.Base, "..")
 }
 
 // sameChange refuses a --prior from another change. A round may spell --diff
@@ -891,26 +923,29 @@ func staleRange(ctx context.Context, repo *core.Repo, diff string, spec core.Dif
 	if err != nil {
 		return err
 	}
-	toHead := diff + "..HEAD"
-	if before, _, ok := strings.Cut(diff, "..."); ok {
-		toHead = before + "...HEAD"
-	} else if before, _, ok := strings.Cut(diff, ".."); ok {
-		toHead = before + "..HEAD"
+	next := "commit your fix (a range reviews commits only), then rerun this command"
+	if head, err := repo.TreeOf(ctx, "HEAD"); err == nil && head != snapshot {
+		toHead := diff + "..HEAD"
+		if before, _, ok := strings.Cut(diff, "..."); ok {
+			toHead = before + "...HEAD"
+		} else if before, _, ok := strings.Cut(diff, ".."); ok {
+			toHead = before + "..HEAD"
+		}
+		next = "to review the commits made since, end the range at HEAD: --diff " + toHead
 	}
 	return fmt.Errorf("--diff %s: nothing in it changed since round %d, so no reviewer would look at anything, but your "+
-		"checkout differs from %s (%s). To review commits made since, end the range at HEAD: --diff %s. To review "+
-		"uncommitted work too, review the working tree: --diff %s. To only dismiss findings, pass --dismiss",
-		diff, priorRound, short(spec.To), describeChanges(changes), toHead, short(spec.From))
+		"checkout differs from %s (%s). To go on, %s; or review the working tree: --diff %s; or, to only dismiss "+
+		"findings, pass --dismiss", diff, priorRound, short(spec.To), describeChanges(changes), next, short(spec.From))
 }
 
-// reviewWorktreeDir is where range reviews check their end out: the user's
+// reviewCheckoutDir is where range reviews check their end out: the user's
 // cache directory, never a temp directory, where grok's sandbox can write.
-func reviewWorktreeDir() (string, error) {
+func reviewCheckoutDir() (string, error) {
 	cache, err := os.UserCacheDir()
 	if err != nil {
 		return "", fmt.Errorf("no cache directory for the review checkout: %w", err)
 	}
-	return filepath.Join(cache, "dootsabha", "worktrees"), nil
+	return filepath.Join(cache, "dootsabha", "checkouts"), nil
 }
 
 // describeChanges names how the checkout differs from a commit, the first few

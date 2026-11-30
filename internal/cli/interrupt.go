@@ -66,6 +66,7 @@ func setupInterrupt() {
 			again := make(chan struct{})
 			go func() { <-signals; close(again) }()
 			n := core.StopAll(agentStopGrace, again)
+			runCleanups()
 			endProgress(128+int(sig), sig)
 			if !quiet {
 				notice(fmt.Sprintf("dootsabha: %s — stopped %d agent process group(s)\n", sig, n))
@@ -82,6 +83,45 @@ func setupInterrupt() {
 			os.Exit(128 + int(sig))
 		})
 	}()
+}
+
+// cleanups run when a signal ends the process, after the agents are stopped:
+// a signal exits without running the command's defers.
+var cleanups struct {
+	sync.Mutex
+	fns map[int]func()
+	n   int
+}
+
+// onSignal registers f to run if a signal ends the process, and returns a
+// function that runs f now (once) and unregisters it, for the command's defer.
+func onSignal(f func()) func() {
+	var once sync.Once
+	run := func() { once.Do(f) }
+	cleanups.Lock()
+	if cleanups.fns == nil {
+		cleanups.fns = map[int]func(){}
+	}
+	cleanups.n++
+	id := cleanups.n
+	cleanups.fns[id] = run
+	cleanups.Unlock()
+	return func() {
+		cleanups.Lock()
+		delete(cleanups.fns, id)
+		cleanups.Unlock()
+		run()
+	}
+}
+
+func runCleanups() {
+	cleanups.Lock()
+	fns := cleanups.fns
+	cleanups.fns = nil
+	cleanups.Unlock()
+	for _, f := range fns {
+		f()
+	}
 }
 
 // notice writes msg to stderr without waiting on a reader that has stopped.

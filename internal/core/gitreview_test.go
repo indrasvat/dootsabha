@@ -209,31 +209,75 @@ func TestReplayPutsTheReviewedChangeOnANewStart(t *testing.T) {
 	}
 }
 
-func TestAddReviewWorktreeChecksOutTheEndAndLeavesNothing(t *testing.T) {
+func TestCheckoutForReviewReadsTheEndAndNeverTouchesTheRepo(t *testing.T) {
 	ctx := context.Background()
 	dir := newRepoT(t)
-	end := gitT(t, dir, "rev-parse", "HEAD")
 	writeT(t, dir, "bank.go", "package bank\n\n// uncommitted\n")
 	writeT(t, dir, "scratch.log", "qa\n")
+	// A local filter must not run for the review checkout: it is the
+	// caller's config, and it could write anywhere.
+	gitT(t, dir, "config", "filter.evil.smudge", "touch "+filepath.Join(dir, "SMUDGED")+"; cat")
+	writeT(t, dir, ".gitattributes", "*.go filter=evil\n")
+	gitT(t, dir, "add", ".gitattributes")
+	gitT(t, dir, "commit", "-qm", "attrs", "--", ".gitattributes")
+	end := gitT(t, dir, "rev-parse", "HEAD")
 	repo, _ := OpenRepo(ctx, dir)
+	before, _ := repo.GitState(ctx)
+	refs := gitT(t, dir, "for-each-ref")
 
-	wt, cleanup, err := repo.AddReviewWorktree(ctx, t.TempDir(), end)
+	rc, cleanup, err := repo.CheckoutForReview(ctx, t.TempDir(), end)
 	if err != nil {
 		t.Fatal(err)
 	}
-	snap, err := wt.Snapshot(ctx)
+	snap, err := rc.Snapshot(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if want := gitT(t, dir, "rev-parse", end+"^{tree}"); snap != want {
 		t.Errorf("the review checkout reads as %s, want the end's tree %s (the caller's edits leaked in?)", snap, want)
 	}
-	cleanup()
-	if _, err := os.Stat(wt.Root); !os.IsNotExist(err) {
-		t.Errorf("review checkout %s still exists after cleanup", wt.Root)
+	if log := gitT(t, rc.Root, "log", "--oneline"); !strings.Contains(log, "attrs") {
+		t.Errorf("reviewers cannot read history in the review checkout: %q", log)
 	}
-	if list := gitT(t, dir, "worktree", "list", "--porcelain"); strings.Count(list, "worktree ") != 1 {
-		t.Errorf("git still lists the review worktree:\n%s", list)
+	cleanup()
+	if _, err := os.Stat(rc.Root); !os.IsNotExist(err) {
+		t.Errorf("review checkout %s still exists after cleanup", rc.Root)
+	}
+	if after, _ := repo.GitState(ctx); after != before {
+		t.Error("the caller's HEAD, index, config, hooks or info changed")
+	}
+	if got := gitT(t, dir, "for-each-ref"); got != refs {
+		t.Errorf("the caller's refs changed:\n%s", got)
+	}
+	if _, err := os.Stat(filepath.Join(dir, ".git", "worktrees")); !os.IsNotExist(err) {
+		t.Error("a worktree was registered in the caller's repository")
+	}
+	if _, err := os.Stat(filepath.Join(dir, "SMUDGED")); !os.IsNotExist(err) {
+		t.Error("the caller's local smudge filter ran for the review checkout")
+	}
+}
+
+func TestCheckoutForReviewIgnoresTheCallersSparseCheckout(t *testing.T) {
+	ctx := context.Background()
+	dir := newRepoT(t)
+	for _, d := range []string{"keep", "skip"} {
+		if err := os.Mkdir(filepath.Join(dir, d), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		writeT(t, dir, d+"/f.go", "package "+d+"\n")
+	}
+	gitT(t, dir, "add", "keep", "skip")
+	gitT(t, dir, "commit", "-qm", "dirs")
+	gitT(t, dir, "sparse-checkout", "set", "keep")
+	repo, _ := OpenRepo(ctx, dir)
+
+	wt, cleanup, err := repo.CheckoutForReview(ctx, t.TempDir(), "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	if _, err := os.Stat(filepath.Join(wt.Root, "skip", "f.go")); err != nil {
+		t.Errorf("a file outside the caller's sparse patterns is missing from the review checkout: %v", err)
 	}
 }
 

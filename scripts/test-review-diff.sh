@@ -196,7 +196,7 @@ git checkout -q -b topic && git -c user.name=t -c user.email=t@t commit -qam "th
 MOCK_REVIEW_LOG="$W/log-away" run range-away --diff main..topic --reviewers codex
 check "a range whose end is not checked out is reviewed in a checkout of its end" \
   '[ "$(rc range-away)" = 0 ] && [ "$(sed -n 2p "$W/log-away/codex.1.cwd")" = "$(git rev-parse topic)" ]'
-check "...outside temp dirs and the caller checkout, and gone afterwards" \
+check "...outside temp dirs and the caller checkout, gone afterwards, and never registered in the repo" \
   'd=$(sed -n 1p "$W/log-away/codex.1.cwd"); case $d in /tmp/*|/private/*|"$PWD"*) false ;; esac && [ ! -e "$d" ] && [ "$(git worktree list | wc -l)" -eq 1 ]'
 git checkout -q topic
 run range-ok --diff main...topic --reviewers codex
@@ -228,19 +228,35 @@ check "a range that changes none of the reviewed files: exit 2, says why" \
 git checkout -q topic && echo qa > scratch.log && echo qa > "$(printf 'x\033]0;T\007.log')" && printf '// wip\n' >> ledger.go
 MOCK_REVIEW_LOG="$W/log-dirty" MOCK_CODEX_WRITE="$PWD/edited-meanwhile.txt" run range-dirty --diff "main..$C" --reviewers codex
 check "a range reviews its end with untracked files and edits in the checkout, and edits made meanwhile" \
-  '[ "$(rc range-dirty)" = 0 ] && [ "$(q range-dirty .meta.tree_changed)" = false ] && [ "$(sed -n 2p "$W/log-dirty/codex.1.cwd")" = "$C" ]'
+  '[ "$(rc range-dirty)" = 0 ] && [ "$(q range-dirty .meta.tree_changed)" = false ] && [ "$(sed -n 2p "$W/log-dirty/codex.1.cwd")" = "$C" ] && [ "$(q range-dirty ".meta.checkout_changed|length")" = 1 ] && [ "$(q range-dirty .meta.checkout_changed[0])" = edited-meanwhile.txt ]'
 check "...and reviewers never see edits made in the caller checkout" '! grep -q "wip" "$W/log-dirty/codex.1.prompt"'
 rm edited-meanwhile.txt
 MOCK_CODEX_WRITE=planted.txt run range-tamper --diff "main..$C" --reviewers codex
 check "a reviewer writing into the checkout it reviews: tree_changed, exit 5" \
   '[ "$(rc range-tamper)" = 5 ] && [ "$(q range-tamper .meta.tree_changed)" = true ] && [ ! -e planted.txt ]'
-# The previous round's command rerun after the fix: it would review nothing.
+MOCK_CODEX_WRITE="$PWD/.git/HEAD" run range-head --diff "main..$C" --reviewers codex
+printf 'ref: refs/heads/topic\n' > .git/HEAD
+check "a reviewer rewriting your own checkout's .git/HEAD during a range review: tree_changed, exit 5" \
+  '[ "$(rc range-head)" = 5 ] && [ "$(q range-head .meta.tree_changed)" = true ]'
+set +e
+mkdir -p "$W/home"; HOME="$W/home" XDG_CACHE_HOME="$W/home/.cache" MOCK_CODEX_DELAY=20 "$BINARY" review --diff "main..$C" --reviewers codex --json --progress-file "$W/int.ndjson" > "$OUT/int.json" 2>/dev/null &
+pid=$!
+for _ in $(seq 100); do grep -q call_started "$W/int.ndjson" 2>/dev/null && break; sleep 0.1; done
+kill -TERM "$pid"; wait "$pid"; echo $? > "$OUT/int.rc"
+set -e
+check "a signal during a range review removes its checkout" '[ "$(rc int)" = 143 ] && [ -n "$(find "$W/home" -type d -name checkouts)" ] && [ -z "$(find "$W/home" -path "*/checkouts/*" -prune)" ] && [ "$(git worktree list | wc -l)" -eq 1 ]'
+# The previous round's command rerun with the fix left uncommitted: it would review nothing.
 run range-stale --diff "main..$C" --prior "$W/range-r2.json"
-check "a rerun range that reviews nothing while the checkout moved on: exit 2, names main..HEAD" \
-  '[ "$(rc range-stale)" = 2 ] && grep -qF -- "--diff main..HEAD" "$OUT/range-stale.err"'
+check "a rerun range that reviews nothing while the fix is uncommitted: exit 2, says commit it" \
+  '[ "$(rc range-stale)" = 2 ] && grep -q "commit your fix" "$OUT/range-stale.err"'
 check "control bytes in a path are quoted, never written to the terminal" \
   'grep -qF "x\x1b]0;T\a.log" "$OUT/range-stale.err" && ! grep -q "$(printf "\033")" "$OUT/range-stale.err"'
 rm scratch.log x*.log && git checkout -q -- ledger.go
+printf '// later\n' >> ledger.go && git -c user.name=t -c user.email=t@t commit -qam "a later fix"
+run range-stale2 --diff "main..$C" --prior "$W/range-r2.json"
+check "...and with the fix committed past the range's end: exit 2, names main..HEAD" \
+  '[ "$(rc range-stale2)" = 2 ] && grep -qF -- "--diff main..HEAD" "$OUT/range-stale2.err"'
+git reset -q --hard HEAD~1
 printf 'more\n' >> ledger.go
 run wt-r1 --diff main --reviewers codex
 cp "$OUT/wt-r1.json" "$W/wt-r1.json"

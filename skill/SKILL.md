@@ -40,7 +40,7 @@ dootsabha review --diff main --brief "$R/brief.md" --json --progress-file "$R/r1
 
 - **`--diff` works like `git diff`.** `main` reviews the working tree against
   `main`, staged, unstaged and untracked files included. `main..HEAD` reviews
-  commits only: dootsabha checks the range's end out in a temporary worktree and
+  commits only: dootsabha checks the range's end out in a throwaway repository and
   reviewers read that, so your checkout, its untracked files and edits you make
   while it runs don't matter.
 - **Write a brief** (`--brief FILE`): what the change is meant to do and where a
@@ -51,8 +51,9 @@ dootsabha review --diff main --brief "$R/brief.md" --json --progress-file "$R/r1
   read-only, and agy in an empty scratch directory. dootsabha also compares the
   working tree and `.git` (HEAD, index, config, hooks) before and after: a change
   sets `.meta.tree_changed: true`, exits 5, and the verdict is never `SHIP`.
-  With a working-tree diff, don't edit the tree while a review runs: your own
-  edits trip the same check. A range review checks its own checkout instead.
+  With a working-tree diff, don't edit while it runs (your edits trip it too). A
+  range review lets you keep working and lists files changed meanwhile in
+  `.meta.checkout_changed`: any you didn't edit, a reviewer did.
 - **Keep result, brief and progress files out of the working tree.** dootsabha
   exits 2 if one is inside it (it would become part of the change); the git dir
   above is ignored by git.
@@ -92,7 +93,7 @@ dootsabha review --diff main..HEAD --prior "$R/r1.json" --json > "$R/r2.json"  #
   file); one reviewer's `still_open` outranks another's `closed`, and a finding
   nobody mentions stays `still_open`.
 - A new finding blocks only on a line the fix touched; the rest go to
-  `.data.out_of_scope[]` and never block. So rounds converge.
+  `.data.out_of_scope[]` and never block.
 - **Reject a false positive or a duplicate, or record a fix made elsewhere**:
   `--dismiss f3="callers already validate amt"` (repeatable; it sticks). When a
   vote's `.votes[].evidence` cites code that no longer exists, check the line and
