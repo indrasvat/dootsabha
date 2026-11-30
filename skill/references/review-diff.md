@@ -106,9 +106,9 @@ moves them through the change since the last.
 - A file changed with no text lines (a mode change, a binary) is in the diff,
   but no line of it counts as touched.
 - `out_of_scope[]` is per round. It is shown, never blocks, and does not carry over.
-- A round with no change since the prior one calls no agent, unless a finding is
-  `unverified`: reviewers then re-check it against the files as they are. The
-  statuses are recomputed and `--dismiss` applied, so a dismiss-only round is free.
+- A round with no change since the last complete one calls no agent when nothing
+  is unresolved; otherwise reviewers re-check the open findings against the files
+  as they are. A round that only dismisses the last blockers is free.
 
 ## Following a change
 

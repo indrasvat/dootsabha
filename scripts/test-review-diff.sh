@@ -513,6 +513,21 @@ cp "$OUT/rh3.json" "$W/rh3.json"
 MOCK_CODEX_REVIEW=$(answer "" "$CLOSE1") MOCK_GROK_REVIEW=$(answer "" "$CLOSE1") run rh4 --diff main --prior "$W/rh3.json"
 check "an unverified finding whose re-check round fails stays unverified, and a later complete round closes it" \
   '[ "$(q rh3 .data.findings[0].status)" = unverified ] && [ "$(q rh4 .data.findings[0].status)" = closed ] && [ "$(q rh4 .data.verdict)" = SHIP ]'
+# A blocker left by a failed round, then the reviewed tree restored exactly: it is asked again, not stuck.
+fixture restore
+MOCK_CODEX_REVIEW=$(answer "$P1") run rs1 --diff main --reviewers codex,grok
+cp "$OUT/rs1.json" "$W/rs1.json"
+printf '\n// guarded\n' >> ledger.go
+MOCK_CODEX_REVIEW=$(answer "" "$CLOSE1") MOCK_GROK_REVIEW=$(answer "" "$CLOSE1") run rs2 --diff main --prior "$W/rs1.json"
+cp "$OUT/rs2.json" "$W/rs2.json"
+cp ledger.go "$W/guarded.go"
+printf 'package bank\n\n// Ledger records transfers.\nvar Entries []int\n' > ledger.go
+MOCK_GROK_FAIL=1 MOCK_CODEX_REVIEW=$(answer "" '{"id":"f1","status":"still_open","evidence":"the guard is gone"}') run rs3 --diff main --prior "$W/rs2.json"
+cp "$OUT/rs3.json" "$W/rs3.json"
+cp "$W/guarded.go" ledger.go
+MOCK_CODEX_REVIEW=$(answer "" "$CLOSE1") MOCK_GROK_REVIEW=$(answer "" "$CLOSE1") run rs4 --diff main --prior "$W/rs3.json"
+check "a blocker from a failed round on a tree restored to the reviewed one is asked again and can close" \
+  '[ "$(q rs3 .data.findings[0].status)" = still_open ] && [ "$(q rs4 .data.findings[0].status)" = closed ] && [ "$(q rs4 .data.verdict)" = SHIP ]'
 
 # A range review whose stdout reader is gone dies by SIGPIPE (#52).
 fixture pipe

@@ -498,16 +498,17 @@ func runDiffReview(cmd *cobra.Command, args []string, o diffReview) error {
 	reports := make([]core.NamedReport, len(reviewers))
 	entries := make([]reviewerEntry, len(reviewers))
 	callErrs := make([]error, len(reviewers))
-	// Empty deltas still re-check unverified findings.
-	skipCalls := deltaMode && strings.TrimSpace(diff) == "" &&
-		!slices.ContainsFunc(open, func(f core.Finding) bool { return f.Status == core.StatusUnverified })
-	if skipCalls && len(dismiss) == 0 && spec.To != "" {
+	emptyDelta := deltaMode && strings.TrimSpace(diff) == ""
+	if emptyDelta && len(dismiss) == 0 && spec.To != "" {
 		// Rerunning a range whose end did not move reviews nothing and exits 0,
 		// which reads as "the fix was reviewed". Say what to run instead.
 		if err := staleRange(ctx, repo, o.diff, spec, snapshot, prior.Meta.Round); err != nil {
 			return usage("%s", err)
 		}
 	}
+	// An empty delta skips reviewers only when nothing is left to decide: an
+	// unresolved finding on a tree restored to the baseline is asked again.
+	skipCalls := emptyDelta && len(open) == 0
 	if skipCalls {
 		doc.Meta.ScopeReason = "nothing changed since the last round every reviewer completed, so no reviewer ran"
 		for i, name := range reviewers {
