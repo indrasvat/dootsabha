@@ -130,6 +130,19 @@ func TestGrokProviderClassifiesFailures(t *testing.T) {
 			want: []string{"grok retry_deadline: model did not answer; cleanup_failure: could not close session"},
 		},
 		{
+			name: "an object with no label separator is not a classified error",
+			stream: grokSystemLine + "\n" + `{"type":"result","is_error":true,"session_id":"x",` +
+				`"errors":["See example {\"message\":\"expired\",\"error_kind\":\"retry_deadline\"}"]}`,
+			want:  []string{`grok: See example {"message"`},
+			never: []string{"grok retry_deadline"},
+		},
+		{
+			name: "a kind without a message keeps grok's detail",
+			stream: grokSystemLine + "\n" + `{"type":"result","is_error":true,"session_id":"x",` +
+				`"errors":["Internal error: {\"error_kind\":\"cleanup_failure\",\"detail\":\"lock held\"}"]}`,
+			want: []string{"grok cleanup_failure: Internal error:", "lock held"},
+		},
+		{
 			name: "an error without a kind inside a session stays as grok wrote it",
 			stream: grokSystemLine + "\n" + `{"type":"result","subtype":"error_during_execution","is_error":true,` +
 				`"errors":["stream aborted"],"session_id":"x"}`,
@@ -191,6 +204,10 @@ func TestGrokProviderTimeoutSaysWhetherGrokWasWorking(t *testing.T) {
 		{
 			"answered, then stalled on the way out", strings.Join([]string{grokSystemLine, textTurn, resultLine("done", 1, 1, 0)}, "\n"),
 			"grok had answered but had not exited",
+		},
+		{
+			"failed, then stalled on the way out", grokSystemLine + "\n" + grokSignedOutResult,
+			"grok had failed but had not exited: grok failed before starting a session: Not signed in.",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

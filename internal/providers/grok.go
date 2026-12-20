@@ -146,7 +146,7 @@ func (p *GrokProvider) Invoke(ctx context.Context, prompt string, opts InvokeOpt
 	res, err := p.runner.Run(ctx, binary, args, runOpts...)
 	if err != nil {
 		if res != nil && errors.Is(err, context.DeadlineExceeded) {
-			return nil, fmt.Errorf("grok invoke: %w (%s)", err, grokProgress(res.Stdout))
+			return nil, fmt.Errorf("grok invoke: %w (%s)", err, grokProgress(res))
 		}
 		return nil, fmt.Errorf("grok invoke: %w", err)
 	}
@@ -292,18 +292,23 @@ func (r *grokResult) failure(res *core.SubprocessResult) error {
 }
 
 // grokErrorKind parses an errors[] entry of the form "<label>: {json}" whose
-// object names an error_kind, returning the kind and the object's message. The
-// label may hold braces of its own, so each "{" is tried as the object's start.
+// object names an error_kind, returning the kind and the object's message (the
+// whole entry when it has none). The label may hold braces of its own, so each
+// ": {" is tried as the object's start.
 func grokErrorKind(e string) (kind, msg string, ok bool) {
-	for i := strings.IndexByte(e, '{'); i >= 0; {
+	const sep = ": {"
+	for i := strings.Index(e, sep); i > 0; {
 		var obj struct {
 			Message   string `json:"message"`
 			ErrorKind string `json:"error_kind"`
 		}
-		if json.Unmarshal([]byte(e[i:]), &obj) == nil && obj.ErrorKind != "" {
+		if json.Unmarshal([]byte(e[i+len(sep)-1:]), &obj) == nil && obj.ErrorKind != "" {
+			if strings.TrimSpace(obj.Message) == "" {
+				obj.Message = e
+			}
 			return obj.ErrorKind, obj.Message, true
 		}
-		next := strings.IndexByte(e[i+1:], '{')
+		next := strings.Index(e[i+1:], sep)
 		if next < 0 {
 			break
 		}
@@ -316,9 +321,15 @@ func grokErrorKind(e string) (kind, msg string, ok bool) {
 // counting the complete model responses and tool calls in the partial stream.
 // No response is not a hang: one high-effort call has thought for 476 s before
 // its first output.
-func grokProgress(stdout []byte) string {
+func grokProgress(res *core.SubprocessResult) string {
+	if last := parseGrokNDJSON(res.Stdout); last != nil {
+		if last.IsError {
+			return "grok had failed but had not exited: " + last.failure(res).Error()
+		}
+		return "grok had answered but had not exited"
+	}
 	responses, tools := 0, 0
-	for line := range bytes.SplitSeq(stdout, []byte("\n")) {
+	for line := range bytes.SplitSeq(res.Stdout, []byte("\n")) {
 		var ev struct {
 			Type    string `json:"type"`
 			Message struct {
@@ -327,18 +338,13 @@ func grokProgress(stdout []byte) string {
 				} `json:"content"`
 			} `json:"message"`
 		}
-		if json.Unmarshal(bytes.TrimSpace(line), &ev) != nil {
+		if json.Unmarshal(bytes.TrimSpace(line), &ev) != nil || ev.Type != "assistant" {
 			continue
 		}
-		switch ev.Type {
-		case "result":
-			return "grok had answered but had not exited"
-		case "assistant":
-			responses++
-			for _, c := range ev.Message.Content {
-				if c.Type == "tool_use" {
-					tools++
-				}
+		responses++
+		for _, c := range ev.Message.Content {
+			if c.Type == "tool_use" {
+				tools++
 			}
 		}
 	}
