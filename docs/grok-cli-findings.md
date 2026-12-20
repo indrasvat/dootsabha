@@ -430,8 +430,7 @@ Dec 8–20, grok 1.0.104, which does not enforce it for a signed-in run) has 44
 runs dootsabha started (its isolated `HOME` names them). Two model calls took
 308 s and 476 s to their first token, and two more 281 s and 297 s: on 1.0.116,
 2 of the 44 runs (5%) would have ended at 300 s and 2 more came within 20 s of
-it. That is grok-4.6, dootsabha's default; Anvaya measured grok-4.7 at high
-effort past 300 s on about 15% of turns.
+it. That is grok-4.6, dootsabha's default.
 
 **What actually cut runs off (1.0.104).** dootsabha's own budget: 8 of 44 runs,
 every one mid model call and still working (up to 53 model turns, contexts up to

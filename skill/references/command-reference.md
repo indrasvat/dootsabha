@@ -59,10 +59,11 @@ Notes when using it:
   exits **3** for a call that still had budget.
 - A grok failure names its kind: `grok retry_deadline: …` (grok's own
   `error_kind`), `grok failed before starting a session: …` (sign-in or config;
-  the model was never reached), or `grok: …`. A timeout adds whether grok was
-  still working (`grok was still working: 21 model responses, 34 tool calls, no
-  answer yet`) or `grok wrote no output`. Still working means give it a longer
-  `--timeout`; no output means it is stuck.
+  the model was never reached), or `grok: …`. A timeout adds what grok had done:
+  `grok was still working: 21 model responses, 34 tool calls, no answer yet`, or
+  `grok had not returned a model response yet`. Neither means hung: one
+  high-effort call has thought for 476 s before its first output. Retry with a
+  longer `--timeout`.
 - dootsabha runs grok **read-only** (`--sandbox read-only`) and with an isolated
   `$HOME`, so it cannot write files and does not inherit the caller's Claude Code
   skills, hooks, MCP servers, or `CLAUDE.md`.

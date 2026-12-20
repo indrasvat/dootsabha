@@ -262,23 +262,15 @@ type grokResult struct {
 	StructuredOutput json.RawMessage `json:"structured_output"`
 }
 
-// failure classifies an is_error result from its structure, never its wording:
-//
-//   - errors[] carries a JSON object with an error_kind (grok's runtime errors,
-//     e.g. "Internal error: {…, \"error_kind\": \"retry_deadline\"}"): the kind
-//     leads and the object's message follows, instead of the raw JSON blob.
-//   - an empty session_id: grok failed before it opened a session — sign-in,
-//     config, sandbox — so the model was never reached.
-//   - anything else is reported as grok wrote it.
-//
-// The message falls back to the subtype and then stderr, so the user is never
-// handed a bare "error".
+// failure classifies an is_error result from its structure, never its wording.
+// A runtime error carries a JSON object in errors[], e.g.
+// `Internal error: {"message": "…", "error_kind": "retry_deadline"}`.
 func (r *grokResult) failure(res *core.SubprocessResult) error {
 	msgs := make([]string, 0, len(r.Errors))
-	kind := ""
+	kinded := false
 	for _, e := range r.Errors {
 		if k, m, ok := grokErrorKind(e); ok {
-			kind, e = k, m
+			e, kinded = strings.TrimSuffix(k+": "+m, ": "), true
 		}
 		msgs = append(msgs, e)
 	}
@@ -290,8 +282,8 @@ func (r *grokResult) failure(res *core.SubprocessResult) error {
 		msg = grokFailureMessage(res)
 	}
 	switch {
-	case kind != "":
-		return fmt.Errorf("grok %s: %s", kind, msg)
+	case kinded:
+		return fmt.Errorf("grok %s", msg)
 	case r.SessionID == "":
 		return fmt.Errorf("grok failed before starting a session: %s", msg)
 	default:
@@ -300,30 +292,30 @@ func (r *grokResult) failure(res *core.SubprocessResult) error {
 }
 
 // grokErrorKind parses an errors[] entry of the form "<label>: {json}" whose
-// object names an error_kind, returning the kind and the object's message.
+// object names an error_kind, returning the kind and the object's message. The
+// label may hold braces of its own, so each "{" is tried as the object's start.
 func grokErrorKind(e string) (kind, msg string, ok bool) {
-	i := strings.IndexByte(e, '{')
-	if i < 0 {
-		return "", "", false
+	for i := strings.IndexByte(e, '{'); i >= 0; {
+		var obj struct {
+			Message   string `json:"message"`
+			ErrorKind string `json:"error_kind"`
+		}
+		if json.Unmarshal([]byte(e[i:]), &obj) == nil && obj.ErrorKind != "" {
+			return obj.ErrorKind, obj.Message, true
+		}
+		next := strings.IndexByte(e[i+1:], '{')
+		if next < 0 {
+			break
+		}
+		i += 1 + next
 	}
-	var obj struct {
-		Message   string `json:"message"`
-		ErrorKind string `json:"error_kind"`
-	}
-	if json.Unmarshal([]byte(e[i:]), &obj) != nil || obj.ErrorKind == "" {
-		return "", "", false
-	}
-	if obj.Message == "" {
-		obj.Message = e
-	}
-	return obj.ErrorKind, obj.Message, true
+	return "", "", false
 }
 
 // grokProgress says what grok had done when dootsabha's own budget cut it off,
-// so a slow-but-working run is not mistaken for a hang. It counts the model
-// responses and tool calls in the partial stream; the session preamble alone
-// is not output (grok defers it to its first real line, but a 0-response
-// stream is still a run that never got an answer back from the model).
+// counting the complete model responses and tool calls in the partial stream.
+// No response is not a hang: one high-effort call has thought for 476 s before
+// its first output.
 func grokProgress(stdout []byte) string {
 	responses, tools := 0, 0
 	for line := range bytes.SplitSeq(stdout, []byte("\n")) {
@@ -335,44 +327,46 @@ func grokProgress(stdout []byte) string {
 				} `json:"content"`
 			} `json:"message"`
 		}
-		if json.Unmarshal(bytes.TrimSpace(line), &ev) != nil || ev.Type != "assistant" {
+		if json.Unmarshal(bytes.TrimSpace(line), &ev) != nil {
 			continue
 		}
-		responses++
-		for _, c := range ev.Message.Content {
-			if c.Type == "tool_use" {
-				tools++
+		switch ev.Type {
+		case "result":
+			return "grok had answered but had not exited"
+		case "assistant":
+			responses++
+			for _, c := range ev.Message.Content {
+				if c.Type == "tool_use" {
+					tools++
+				}
 			}
 		}
 	}
 	if responses == 0 {
-		return "grok wrote no output"
+		return "grok had not returned a model response yet"
 	}
 	return fmt.Sprintf("grok was still working: %d model responses, %d tool calls, no answer yet", responses, tools)
 }
 
 // grokRetryDeadlineEnv is grok's headless retry deadline (grok ≥1.0.116): a
-// model call that goes this many seconds without output ends the run with
-// exit 1, and silent high-effort thinking is no output. Its 300 s default ends
-// calls dootsabha still has budget for — and turns a budget question (exit 4,
-// "raise --timeout") into a provider failure (exit 3, "try another agent").
+// model call that goes this many seconds without output, silent thinking
+// included, ends the run with exit 1. Default 300; 0 turns it off.
 const grokRetryDeadlineEnv = "GROK_HEADLESS_RETRY_DEADLINE_SECS"
 
-// grokRetryDeadlineMargin keeps dootsabha's timer first, so it owns the exit
-// code; it clears the SIGTERM→grace→SIGKILL sequence (5 s by default). Same
-// reasoning as agyPrintTimeoutMargin.
+// grokRetryDeadlineMargin: same margin and reason as agyPrintTimeoutMargin.
 const grokRetryDeadlineMargin = 30 * time.Second
 
 // grokRetryDeadline returns the call's remaining window plus the margin, in
-// whole seconds (rounded up), or "0" — grok's "off" — for an unbounded call,
-// which must not pick up a 300 s bound the caller never asked for.
+// whole seconds (rounded up), or "0" for an unbounded call, which must not pick
+// up a 300 s bound the caller never asked for. The sum is taken in float
+// seconds: in Durations it wraps negative for a window near the largest one.
 func grokRetryDeadline(ctx context.Context) string {
 	deadline, ok := ctx.Deadline()
 	if !ok {
 		return "0"
 	}
-	window := time.Until(deadline) + grokRetryDeadlineMargin
-	return strconv.Itoa(int(math.Ceil(window.Seconds())))
+	secs := math.Ceil(time.Until(deadline).Seconds() + grokRetryDeadlineMargin.Seconds())
+	return strconv.FormatFloat(secs, 'f', 0, 64)
 }
 
 // grokFailureMessage prefers stderr, falling back to the exit code.

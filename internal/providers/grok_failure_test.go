@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -42,11 +43,7 @@ func deadlineSeen(t *testing.T, ctx context.Context, cfg *core.Config) string {
 	return strings.TrimPrefix(res.Content, "deadline=")
 }
 
-// grok ≥1.0.116 ends a headless run after 300 s with no model output, and silent
-// high-effort thinking is no output. Left at that default, grok ends a call
-// dootsabha still has budget for and the caller gets exit 3 ("try another
-// agent") for what is a budget question. The call's own window must reach grok,
-// with a margin so dootsabha's timer fires first and keeps the exit code.
+// grok must get the call's window plus a margin, so dootsabha's timer fires first.
 func TestGrokProviderForwardsCallBudgetAsRetryDeadline(t *testing.T) {
 	// An inherited value (a stale shell export) must not win over the budget.
 	t.Setenv("GROK_HEADLESS_RETRY_DEADLINE_SECS", "20")
@@ -69,6 +66,16 @@ func TestGrokProviderForwardsCallBudgetAsRetryDeadline(t *testing.T) {
 				t.Errorf("retry deadline %s overshoots the %s call window", got, window)
 			}
 		})
+	}
+}
+
+// The margin must not wrap a window near the largest Duration into a negative.
+func TestGrokProviderRetryDeadlineSurvivesHugeWindow(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(math.MaxInt64))
+	defer cancel()
+	raw := deadlineSeen(t, ctx, fakeGrok(t))
+	if secs, err := strconv.ParseInt(raw, 10, 64); err != nil || secs <= 0 {
+		t.Errorf("GROK_HEADLESS_RETRY_DEADLINE_SECS = %q, want a positive whole number", raw)
 	}
 }
 
@@ -107,6 +114,20 @@ func TestGrokProviderClassifiesFailures(t *testing.T) {
 			name:   "a run that never opened a session failed at startup",
 			stream: grokSignedOutResult,
 			want:   []string{"grok failed before starting a session:", "Not signed in."},
+		},
+		{
+			name: "a label with braces before the JSON object",
+			stream: grokSystemLine + "\n" + `{"type":"result","is_error":true,"session_id":"x",` +
+				`"errors":["Internal error {upstream}: {\"message\":\"expired\",\"error_kind\":\"retry_deadline\"}"]}`,
+			want:  []string{"grok retry_deadline: expired"},
+			never: []string{"{"},
+		},
+		{
+			name: "each structured error keeps its own kind",
+			stream: grokSystemLine + "\n" + `{"type":"result","is_error":true,"session_id":"x","errors":[` +
+				`"Internal error: {\"message\":\"model did not answer\",\"error_kind\":\"retry_deadline\"}",` +
+				`"Internal error: {\"message\":\"could not close session\",\"error_kind\":\"cleanup_failure\"}"]}`,
+			want: []string{"grok retry_deadline: model did not answer; cleanup_failure: could not close session"},
 		},
 		{
 			name: "an error without a kind inside a session stays as grok wrote it",
@@ -163,8 +184,14 @@ func TestGrokProviderTimeoutSaysWhetherGrokWasWorking(t *testing.T) {
 			"still working", strings.Join([]string{grokSystemLine, toolTurn, result, textTurn}, "\n"),
 			"grok was still working: 2 model responses, 3 tool calls, no answer yet",
 		},
-		{"silent", "", "grok wrote no output"},
-		{"only the session preamble", grokSystemLine, "grok wrote no output"},
+		// No response is not a hang: grok has thought for 476 s before its first.
+		{"silent", "", "grok had not returned a model response yet"},
+		{"only the session preamble", grokSystemLine, "grok had not returned a model response yet"},
+		{"first response cut mid-line", grokSystemLine + "\n" + toolTurn[:40], "grok had not returned a model response yet"},
+		{
+			"answered, then stalled on the way out", strings.Join([]string{grokSystemLine, textTurn, resultLine("done", 1, 1, 0)}, "\n"),
+			"grok had answered but had not exited",
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p := providers.NewGrokProvider(defaultConfig(t), &deadlineRunner{stdout: tc.stdout})
