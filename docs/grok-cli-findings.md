@@ -414,3 +414,54 @@ Cached input is the one line that got more expensive. Knowledge cutoff 2026-02-0
 
 Sources: `grok models` and `grok --reasoning-effort` on the local 1.0.5 binary;
 `https://docs.x.ai/docs/models`; `https://docs.x.ai/developers/grok-4-6`.
+
+## Addendum — grok 1.0.116 headless retry deadline (verified 2026-12-20)
+
+**What broke.** grok 1.0.116 ends a headless run when one model call goes
+`headless_retry_deadline_secs` (env `GROK_HEADLESS_RETRY_DEADLINE_SECS`, default
+300) without output, and silent thinking is no output. It exits 1 with a
+`result` of `error_during_execution` whose `errors[0]` is
+`Internal error: {"message": "The model did not answer within 300s, the headless
+retry deadline.", "error_kind": "retry_deadline"}`. dootsabha did not set the
+variable, so the call failed as a provider error (exit 3) with budget left.
+
+**How often it would fire.** grok's own log (`~/.grok/logs/unified.jsonl`,
+Dec 8–20, grok 1.0.104, which does not enforce it for a signed-in run) has 44
+runs dootsabha started (its isolated `HOME` names them). Two model calls took
+308 s and 476 s to their first token, and two more 281 s and 297 s: on 1.0.116,
+2 of the 44 runs (5%) would have ended at 300 s and 2 more came within 20 s of
+it. That is grok-4.6, dootsabha's default; Anvaya measured grok-4.7 at high
+effort past 300 s on about 15% of turns.
+
+**What actually cut runs off (1.0.104).** dootsabha's own budget: 8 of 44 runs,
+every one mid model call and still working (up to 53 model turns, contexts up to
+400k tokens), none hung. Finished runs took 501 s at p50 and 1276 s at p90
+(max 1392 s); 16 of 36 passed 10 minutes and 11 passed 15.
+
+**Fix.** dootsabha sets the variable to the call's remaining window + 30 s (`0`
+when unbounded), replacing any inherited value, so its own timer fires first and
+a timeout exits 4. A `requirements.toml` pin still outranks the variable; if one
+fires, the error now reads `grok retry_deadline: …`.
+
+**Reproduce.** `GROK_HEADLESS_RETRY_DEADLINE_SECS=10` and
+`DOOTSABHA_PROVIDERS_GROK_MODEL=grok-4.7` with a hard no-tools prompt: before
+the fix `consult --agent grok` exits 3 at 76 s; after it, exits 0 at 92 s.
+
+**Signed out** gives a `result` with an empty `session_id` (no session opened)
+and `errors: ["Not signed in. Run grok login …"]`, with no `error_kind`. The
+empty session id is what dootsabha classifies on.
+
+**Effort stays `high` for reviews (measured 2026-12-20).** Three merged diffs
+(#53, #49, #51) reviewed by grok alone (`review --diff <sha>^..<sha>`, grok-4.6,
+1.0.116) at `high` and at `medium`, side by side, then judged blind by codex
+against each commit's tree:
+
+| | high | medium |
+|---|---|---|
+| wall time per review (mean) | 536 s | 414 s (−23%) |
+| findings / judged real | 6 / 6 | 3 / 3 |
+| of those, labelled P1 | 3 | 1 |
+| set the judge preferred | 3 of 3 | 0 of 3 |
+
+Medium missed high's only finding on two of the three diffs and returned SHIP
+on both: a P1, and a P2 the judge rated P1. A quarter of the time is not worth that.
