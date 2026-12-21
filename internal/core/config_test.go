@@ -171,8 +171,9 @@ func TestShippedSkeletonBudgetsMatchTheBuiltins(t *testing.T) {
 		t.Fatalf("parse skeleton: %v", err)
 	}
 	for key, want := range map[string]time.Duration{
-		"timeout":         builtin.Timeout,
-		"session_timeout": builtin.SessionTimeout,
+		"timeout":                builtin.Timeout,
+		"session_timeout":        builtin.SessionTimeout,
+		"providers.grok.timeout": builtin.Providers["grok"].Timeout,
 	} {
 		if got := v.GetDuration(key); got != want {
 			t.Errorf("configs/default.yaml %s = %s, built-in default is %s", key, got, want)

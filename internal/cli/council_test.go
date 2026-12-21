@@ -98,17 +98,26 @@ func TestShippedDefaultsDoNotWarn(t *testing.T) {
 		t.Fatalf("load default config: %v", err)
 	}
 	perInvoke, session := resolveTimeouts(0, 0, false, cfg)
+	b := core.NewBudget(perInvoke, session).WithWindows(providerWindows(0, cfg))
+	defer b.Close()
 
-	cases := map[string]int{
-		"review (author + reviewer)":       2,
-		"refine (v1 + default reviewers)":  1 + 2*len(splitAgentList(newRefineCmd().Flags().Lookup("reviewers").DefValue)),
-		"council (3 agents, parallel)":     councilSteps(cfg, []string{"claude", "codex", "agy"}),
-		"council (2 agents inside Claude)": councilSteps(cfg, []string{"codex", "agy"}),
+	refiners := splitAgentList(newRefineCmd().Flags().Lookup("reviewers").DefValue)
+	cases := map[string]struct {
+		steps  int
+		agents []string
+	}{
+		"review (author + reviewer)":        {2, []string{"claude", "codex"}},
+		"review --diff (default reviewers)": {2, splitAgentList(defaultDiffReviewers)},
+		"refine (v1 + default reviewers)":   {1 + 2*len(refiners), append([]string{"claude"}, refiners...)},
+		"council (3 agents, parallel)":      {councilSteps(cfg, []string{"claude", "codex", "agy"}), []string{"claude", "codex", "agy"}},
+		"council (2 agents inside Claude)":  {councilSteps(cfg, []string{"codex", "agy"}), []string{"codex", "agy"}},
+		"council with grok":                 {councilSteps(cfg, []string{"claude", "codex", "grok"}), []string{"claude", "codex", "grok"}},
 	}
-	for name, steps := range cases {
-		if w := budgetWarning(perInvoke, session, steps); w != "" {
+	for name, c := range cases {
+		longest := longestWindow(b, c.agents)
+		if w := budgetWarning(longest, session, c.steps); w != "" {
 			t.Errorf("%s warns on the shipped defaults (%s x %d vs %s): %s",
-				name, perInvoke, steps, session, w)
+				name, longest, c.steps, session, w)
 		}
 	}
 }

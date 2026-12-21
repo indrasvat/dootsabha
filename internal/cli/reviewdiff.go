@@ -480,7 +480,7 @@ func runDiffReview(cmd *cobra.Command, args []string, o diffReview) error {
 	}
 
 	// ── The reviewers, in parallel, through the ledger ──
-	budget := newBudget(cmd, cfg, 2) // a review call, and at most one repair
+	budget := newBudget(cmd, cfg, 2, reviewers) // a review call, and at most one repair
 	defer budget.Close()
 	outcome := newOutcome(budget)
 	runner := &core.SubprocessRunner{}
@@ -693,7 +693,7 @@ func runDiffReview(cmd *cobra.Command, args []string, o diffReview) error {
 			doc.Meta.Providers[e.Provider] = "ok"
 		default:
 			doc.Meta.Providers[e.Provider] = "error"
-			doc.Errors = append(doc.Errors, providerError(e.Provider, callErrs[i]))
+			doc.Errors = append(doc.Errors, providerError(budget, e.Provider, callErrs[i]))
 		}
 	}
 	doc.Meta.DurationMs = time.Since(start).Milliseconds()
@@ -887,10 +887,13 @@ func toReviewerEntry(name string, res *providers.ProviderResult, report *core.Re
 	return e
 }
 
-func providerError(name string, err error) reviewError {
+func providerError(budget *core.Budget, name string, err error) reviewError {
 	e := reviewError{Provider: name, Stage: "review", Kind: "provider", Message: err.Error()}
 	if errors.Is(err, context.DeadlineExceeded) {
 		e.Kind, e.Scope = "timeout", deadlineScope(err)
+		if note := budget.NoteFor(name); note != "" && e.Scope == core.TimeoutScopeInvocation {
+			e.Message += " (" + note + ")"
+		}
 	}
 	return e
 }

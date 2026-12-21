@@ -45,7 +45,7 @@ func (e *Engine) Synthesize(ctx context.Context, dispatches []DispatchResult, re
 		// below must not inherit the chair's spent window, and a provider that
 		// panics must not leak the timer.
 		result, err := func() (*InvokeResult, error) {
-			chairCtx, cancel := StepContext(ctx, opts.Timeout)
+			chairCtx, cancel := StepContext(ctx, opts.TimeoutFor(chairName))
 			defer cancel()
 			return chair.Invoke(chairCtx, prompt, opts)
 		}()
@@ -84,7 +84,7 @@ func (e *Engine) Synthesize(ctx context.Context, dispatches []DispatchResult, re
 	e.notify(fallbackName, ProgressStarted)
 	// The chair may have burned its whole window before failing; the fallback
 	// still gets a full one, or it would be reported broken for being second.
-	fallbackCtx, cancelFallback := StepContext(ctx, opts.Timeout)
+	fallbackCtx, cancelFallback := StepContext(ctx, opts.TimeoutFor(fallbackName))
 	defer cancelFallback()
 	result, err := fallback.Invoke(fallbackCtx, prompt, opts)
 	if err != nil {

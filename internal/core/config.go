@@ -26,6 +26,7 @@ var ConfigComments = map[string]string{
 	"providers.grok.binary":   "CLI executable name (must be on $PATH)",
 	"providers.grok.model":    "Default model for grok (xAI) invocations",
 	"providers.grok.flags":    "Flags passed to every grok invocation (pinned flags are enforced by the provider)",
+	"providers.grok.timeout":  "Budget for one grok call; overrides `timeout` (a high-effort review runs past 15m one time in three)",
 	"config_source.type":      "Where the base configuration was loaded from",
 	"config_source.path":      "Configuration file path when type is file",
 	"council.chair":           "Agent that synthesizes final output (fallback: first healthy non-chair)",
@@ -56,6 +57,13 @@ type ProviderConfig struct {
 	Binary string
 	Model  string
 	Flags  []string
+	// Timeout is this provider's per-call window from config; 0 means the
+	// global timeout applies.
+	Timeout time.Duration
+	// TimeoutNote is set when a configured global timeout is shorter than this
+	// provider's own default and so overrides it. The exit message of a call
+	// that runs out of time carries it, so the short budget is not kept silently.
+	TimeoutNote string
 }
 
 // CouncilConfig holds council deliberation settings.
@@ -144,19 +152,13 @@ func checkRegularFile(path string) error {
 // what the file says, with no signal. The exit-code contract reserves 6 for a
 // config that is "missing, unreadable, or invalid"; these are invalid.
 func validateRawConfig(v *viper.Viper) error {
-	for _, key := range []string{"timeout", "session_timeout"} {
-		raw := v.Get(key)
-		if raw == nil {
-			continue
-		}
-		if s, ok := raw.(string); ok {
-			if _, err := time.ParseDuration(s); err != nil {
-				return fmt.Errorf("%s: %q is not a duration (try 30s, 5m, 1h)", key, s)
-			}
-			continue
-		}
-		if _, ok := raw.(int); !ok {
-			return fmt.Errorf("%s: expected a duration string, got %T", key, raw)
+	keys := []string{"timeout", "session_timeout"}
+	for _, name := range collectProviderNames(v) {
+		keys = append(keys, "providers."+name+".timeout")
+	}
+	for _, key := range keys {
+		if err := validateDuration(key, v.Get(key)); err != nil {
+			return err
 		}
 	}
 
@@ -218,6 +220,21 @@ func validateRawConfig(v *viper.Viper) error {
 	return nil
 }
 
+// validateDuration rejects a value viper would coerce to a zero duration.
+func validateDuration(key string, raw any) error {
+	switch raw := raw.(type) {
+	case nil, int:
+		return nil
+	case string:
+		if _, err := time.ParseDuration(raw); err != nil {
+			return fmt.Errorf("%s: %q is not a duration (try 30s, 5m, 1h)", key, raw)
+		}
+		return nil
+	default:
+		return fmt.Errorf("%s: expected a duration string, got %T", key, raw)
+	}
+}
+
 // defaultConfigPath returns the standard user config file when it exists.
 func defaultConfigPath() (string, error) {
 	home, err := os.UserHomeDir()
@@ -253,6 +270,9 @@ func setDefaults(v *viper.Viper) {
 	// user-tunable settings belong here. Effort is xhigh|high|medium|low as of
 	// grok-4.6; "high" is grok's own default and stays दूतसभा's.
 	v.SetDefault("providers.grok.flags", []string{"--reasoning-effort", "high"})
+	// At high effort one grok review in three runs past 15m (p90 1276 s over
+	// 36 real runs, #54): 25m is that p90 plus a margin.
+	v.SetDefault("providers.grok.timeout", "25m")
 	v.SetDefault("council.chair", "claude")
 	v.SetDefault("council.parallel", true)
 	v.SetDefault("council.rounds", 1)
@@ -308,16 +328,53 @@ func buildConfig(v *viper.Viper, source ConfigSource) *Config {
 		v:         v,
 	}
 
+	globalFrom := configuredAt(v, "timeout", source)
 	for _, name := range collectProviderNames(v) {
 		pfx := "providers." + name + "."
-		cfg.Providers[name] = ProviderConfig{
-			Binary: v.GetString(pfx + "binary"),
-			Model:  v.GetString(pfx + "model"),
-			Flags:  v.GetStringSlice(pfx + "flags"),
+		pc := ProviderConfig{
+			Binary:  v.GetString(pfx + "binary"),
+			Model:   v.GetString(pfx + "model"),
+			Flags:   v.GetStringSlice(pfx + "flags"),
+			Timeout: v.GetDuration(pfx + "timeout"),
 		}
+		// A built-in provider default yields to a global timeout the user set:
+		// their number is kept, and flagged if it is shorter.
+		if pc.Timeout > 0 && cfg.Timeout > 0 && globalFrom != "" && configuredAt(v, pfx+"timeout", source) == "" {
+			if cfg.Timeout < pc.Timeout {
+				pc.TimeoutNote = fmt.Sprintf("%s is shorter than %s's %s default; raise it, or set providers.%s.timeout",
+					globalFrom, name, ShortDuration(pc.Timeout), name)
+			}
+			pc.Timeout = cfg.Timeout
+		}
+		cfg.Providers[name] = pc
 	}
 
 	return cfg
+}
+
+// configuredAt says where the user set key ("timeout 10m in <file>",
+// "DOOTSABHA_TIMEOUT=10m"), or "" when only the built-in default supplies it.
+func configuredAt(v *viper.Viper, key string, source ConfigSource) string {
+	env := "DOOTSABHA_" + strings.ToUpper(strings.ReplaceAll(key, ".", "_"))
+	if val := os.Getenv(env); val != "" {
+		return env + "=" + val
+	}
+	if source.Path != "" && v.InConfig(key) {
+		return fmt.Sprintf("%s %v in %s", key[strings.LastIndex(key, ".")+1:], v.Get(key), source.Path)
+	}
+	return ""
+}
+
+// ShortDuration prints 25m rather than 25m0s.
+func ShortDuration(d time.Duration) string {
+	s := d.String()
+	if strings.HasSuffix(s, "m0s") {
+		s = strings.TrimSuffix(s, "0s")
+	}
+	if strings.HasSuffix(s, "h0m") {
+		s = strings.TrimSuffix(s, "0m")
+	}
+	return s
 }
 
 // RedactedView returns the full resolved configuration as a map.

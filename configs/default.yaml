@@ -52,6 +52,8 @@ providers:
     flags:
       - --reasoning-effort            # xhigh | high | medium | low  (xhigh added in grok-4.6)
       - high
+    timeout: 25m                      # one grok call; overrides `timeout` below. At high
+                                      # effort a review runs past 15m one time in three.
     # Correctness-critical flags are PINNED by the provider and stripped from the
     # list above, so they cannot be overridden here:
     #   --output-format streaming-messages-json  (json's .text merges tool preambles)
@@ -71,6 +73,7 @@ council:
 
 # Per-invocation timeout — the budget for ONE agent call. Every call in a
 # pipeline gets its own window, so a slow author does not starve the reviewer.
+# A provider's own `timeout` (grok's above) takes precedence over this one.
 # Formats: 30s, 5m, 1h. Set to 0 to fall back to the 15m built-in default.
 timeout: 15m
 

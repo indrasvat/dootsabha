@@ -51,8 +51,12 @@ Notes when using it:
   (`--reasoning-effort xhigh|high|medium|low`). Its time goes into reasoning
   output, so effort is the one lever on its speed.
 - दूतसभा never rewrites an explicitly configured `providers.grok.model`.
-- It is the slowest agent: a ~30 KB review prompt has taken 15–22 minutes per
-  call, past the 15m default. Give it `--timeout 25m` for large prompts.
+- It is the slowest agent: at high effort one review in three runs past 15m
+  (p90 1276 s over 36 runs), so grok's calls get their own 25m window
+  (`providers.grok.timeout`) while the others keep `timeout`. `--timeout` still
+  sets every agent's window. A config `timeout` set below 25m applies to grok
+  too, and a grok timeout then names it: `(timeout 10m in <file> is shorter
+  than grok's 25m default; raise it, or set providers.grok.timeout)`.
 - दूतसभा forwards its per-call budget to grok's headless retry deadline
   (`GROK_HEADLESS_RETRY_DEADLINE_SECS`), the same way it forwards agy's. grok
   1.0.116 otherwise ends any model call that thinks silently for 300 s, which
@@ -62,8 +66,7 @@ Notes when using it:
   the model was never reached), or `grok: …`. A timeout adds what grok had done:
   `grok was still working: 21 model responses, 34 tool calls, no answer yet`, or
   `grok had not returned a model response yet`. Neither means hung: one
-  high-effort call has thought for 476 s before its first output. Retry with a
-  longer `--timeout`.
+  high-effort call has thought for 476 s before its first output.
 - dootsabha runs grok **read-only** (`--sandbox read-only`) and with an isolated
   `$HOME`, so it cannot write files and does not inherit the caller's Claude Code
   skills, hooks, MCP servers, or `CLAUDE.md`.
@@ -79,7 +82,7 @@ Notes when using it:
 | `--json` | | `false` | Output as structured JSON |
 | `--verbose` | `-v` | `0` | Verbosity level (-v=info, -vv=debug, -vvv=debug+source) |
 | `--quiet` | `-q` | `false` | Suppress non-essential output |
-| `--timeout` | | `15m` | Budget for ONE agent call — each call in a pipeline gets its own window |
+| `--timeout` | | `15m` (grok `25m`) | Budget for ONE agent call — each call in a pipeline gets its own window |
 | `--session-timeout` | | `75m` | Ceiling for the whole pipeline, across every call (0 = unbounded) |
 | `--config` | | auto-detected | Path to config file (YAML) |
 
@@ -417,7 +420,7 @@ A string, duration or true/false key can be overridden for one run from the envi
 `DOOTSABHA_` + the key in upper case with dots as underscores:
 
 ```bash
-DOOTSABHA_PROVIDERS_GROK_MODEL=<model> DOOTSABHA_TIMEOUT=25m dootsabha council …
+DOOTSABHA_PROVIDERS_GROK_MODEL=<model> DOOTSABHA_PROVIDERS_GROK_TIMEOUT=40m dootsabha council …
 ```
 
 Two kinds of key cannot be set this way, because the environment supplies a string:

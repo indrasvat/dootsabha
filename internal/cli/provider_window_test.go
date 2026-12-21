@@ -1,0 +1,87 @@
+package cli
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/indrasvat/dootsabha/internal/core"
+)
+
+func loadIsolatedConfig(t *testing.T, yaml string) (*core.Config, string) {
+	t.Helper()
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("DOOTSABHA_TIMEOUT", "")
+	path := os.DevNull
+	if yaml != "" {
+		path = filepath.Join(t.TempDir(), "config.yaml")
+		if err := os.WriteFile(path, []byte(yaml), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cfg, err := core.LoadConfig(path)
+	if err != nil {
+		t.Fatalf("LoadConfig: %v", err)
+	}
+	return cfg, path
+}
+
+// grok's review and council calls get 25m by default; --timeout still decides
+// for every provider when given.
+func TestGrokGetsItsOwnWindowUnlessTimeoutIsGiven(t *testing.T) {
+	cfg, _ := loadIsolatedConfig(t, "")
+	b := core.NewBudget(resolveTimeouts(0, 0, false, cfg)).WithWindows(providerWindows(0, cfg))
+	defer b.Close()
+	if got := b.PerInvokeFor("grok"); got != 25*time.Minute {
+		t.Errorf("grok window = %s, want 25m", got)
+	}
+	if got := b.PerInvokeFor("codex"); got != 15*time.Minute {
+		t.Errorf("codex window = %s, want 15m", got)
+	}
+	opts := core.InvokeOptions{Timeout: b.PerInvoke(), Timeouts: b.Windows()}
+	if got := opts.TimeoutFor("grok"); got != 25*time.Minute {
+		t.Errorf("council's grok window = %s, want 25m", got)
+	}
+
+	flagged := core.NewBudget(resolveTimeouts(5*time.Minute, 0, false, cfg)).WithWindows(providerWindows(5*time.Minute, cfg))
+	defer flagged.Close()
+	if got := flagged.PerInvokeFor("grok"); got != 5*time.Minute {
+		t.Errorf("--timeout 5m: grok window = %s, want 5m", got)
+	}
+}
+
+// A config that still says `timeout: 10m` keeps grok at 10m, and the timeout
+// says so once, naming the file and the key to change.
+func TestShortConfiguredTimeoutIsFlaggedOnceWhenGrokRunsOut(t *testing.T) {
+	cfg, path := loadIsolatedConfig(t, "timeout: 10m\n")
+	b := core.NewBudget(resolveTimeouts(0, 0, false, cfg)).WithWindows(providerWindows(0, cfg))
+	defer b.Close()
+	o := newOutcome(b)
+	deadline := fmt.Errorf("grok invoke: %w (grok was still working)", context.DeadlineExceeded)
+	o.record("grok", core.TimeoutScopeInvocation, deadline)
+	o.record("grok", core.TimeoutScopeInvocation, deadline) // a repair call that also ran out
+
+	err := o.Exit("x")
+	msg := err.Error()
+	for _, want := range []string{"invocation timeout after 10m:", "grok was still working", "timeout 10m in " + path, "grok's 25m default", "providers.grok.timeout"} {
+		if !strings.Contains(msg, want) {
+			t.Errorf("exit message lacks %q:\n%s", want, msg)
+		}
+	}
+	if n := strings.Count(msg, "grok's 25m default"); n != 1 {
+		t.Errorf("flagged %d times, want once:\n%s", n, msg)
+	}
+
+	scoped := &scopedError{scope: core.TimeoutScopeInvocation, err: deadline} // as InvokeReport returns it
+	e := providerError(b, "grok", scoped)
+	if e.Kind != "timeout" || !strings.Contains(e.Message, "providers.grok.timeout") {
+		t.Errorf("errors[] entry = %+v, want a timeout carrying the note", e)
+	}
+	if e := providerError(b, "codex", scoped); strings.Contains(e.Message, "default") {
+		t.Errorf("codex entry carries grok's note: %q", e.Message)
+	}
+}

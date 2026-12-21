@@ -106,7 +106,7 @@ Exit codes: 0 success, 2 bad command, 3 provider failed, 4 timeout, 5 partial re
 			// invocation, so each gets its own window inside one pipeline
 			// ceiling (issue #20). v1, then a review + an incorporation per
 			// reviewer — the longest pipeline dootsabha runs.
-			budget := newBudget(cmd, cfg, 1+2*len(reviewerNames))
+			budget := newBudget(cmd, cfg, 1+2*len(reviewerNames), append([]string{author}, reviewerNames...))
 			defer budget.Close()
 			outcome := newOutcome(budget)
 

@@ -51,15 +51,16 @@ func sessionTimeoutSet(cmd *cobra.Command) bool {
 //
 // steps is how many provider invocations the pipeline will make at most; it is
 // used only to warn about a ceiling too small to fit them.
-func newBudget(cmd *cobra.Command, cfg *core.Config, steps int) *core.Budget {
+func newBudget(cmd *cobra.Command, cfg *core.Config, steps int, agents []string) *core.Budget {
 	perInvoke, session := resolveTimeouts(globalTimeout, sessionTimeout, sessionTimeoutSet(cmd), cfg)
+	b := core.NewBudget(perInvoke, session).WithWindows(providerWindows(globalTimeout, cfg))
 	// Written to stderr even in JSON mode: stdout stays exactly one document,
 	// and a budget that silently truncates every call is worth a line in the
 	// log of a scripted run too.
-	if w := budgetWarning(perInvoke, session, steps); w != "" && !quiet {
+	if w := budgetWarning(longestWindow(b, agents), session, steps); w != "" && !quiet {
 		fmt.Fprintln(os.Stderr, "Warning: "+w) //nolint:errcheck
 	}
-	return core.NewBudget(perInvoke, session)
+	return b
 }
 
 // budgetWarning describes a session ceiling too small for the pipeline it is
@@ -99,15 +100,54 @@ func budgetWarning(perInvoke, session time.Duration, steps int) string {
 // the reviewer, which read as "the reviewer is broken" when the reviewer had
 // been healthy all along.
 func timeoutMessage(b *core.Budget, scope string, err error) string {
+	return providerTimeoutMessage(b, "", scope, err)
+}
+
+// providerTimeoutMessage is timeoutMessage for one provider's call: it names
+// that provider's own window, and why the window is short when a configured
+// timeout overrode the provider's longer default.
+func providerTimeoutMessage(b *core.Budget, provider, scope string, err error) string {
 	if scope == "" {
 		scope = b.TimeoutScope()
 	}
-	limit := b.PerInvoke()
+	limit := b.PerInvokeFor(provider)
 	if scope == core.TimeoutScopeSession {
 		limit = b.SessionLimit()
 	}
-	if limit <= 0 {
-		return fmt.Sprintf("%s timeout: %s", scope, err)
+	msg := fmt.Sprintf("%s timeout: %s", scope, err)
+	if limit > 0 {
+		msg = fmt.Sprintf("%s timeout after %s: %s", scope, core.ShortDuration(limit), err)
 	}
-	return fmt.Sprintf("%s timeout after %s: %s", scope, limit, err)
+	if note := b.NoteFor(provider); note != "" && scope == core.TimeoutScopeInvocation {
+		msg += " (" + note + ")"
+	}
+	return msg
+}
+
+// providerWindows gives each provider with its own configured window that
+// window, unless --timeout was given: the flag is the caller's answer for
+// every provider in the run.
+func providerWindows(flagInvoke time.Duration, cfg *core.Config) (windows map[string]time.Duration, notes map[string]string) {
+	if flagInvoke > 0 {
+		return nil, nil
+	}
+	windows, notes = map[string]time.Duration{}, map[string]string{}
+	for name, pc := range cfg.Providers {
+		if pc.Timeout > 0 {
+			windows[name] = pc.Timeout
+		}
+		if pc.TimeoutNote != "" {
+			notes[name] = pc.TimeoutNote
+		}
+	}
+	return windows, notes
+}
+
+// longestWindow is the largest per-call window any of agents gets.
+func longestWindow(b *core.Budget, agents []string) time.Duration {
+	longest := b.PerInvoke()
+	for _, name := range agents {
+		longest = max(longest, b.PerInvokeFor(name))
+	}
+	return longest
 }

@@ -113,7 +113,7 @@ working tree changed, 6 config error`,
 
 			// Author and reviewer each get their own invocation window, inside
 			// one pipeline ceiling (issue #20). Two calls.
-			budget := newBudget(cmd, cfg, 2)
+			budget := newBudget(cmd, cfg, 2, []string{author, reviewer})
 			defer budget.Close()
 			outcome := newOutcome(budget)
 

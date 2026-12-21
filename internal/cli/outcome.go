@@ -56,7 +56,7 @@ func newOutcome(b *core.Budget) *Outcome { return &Outcome{budget: b} }
 //
 // stage names the call in the progress file.
 func (o *Outcome) Invoke(stage string, prov providers.Provider, name, prompt string, opts providers.InvokeOptions) (*providers.ProviderResult, error) {
-	ctx, cancel := o.budget.Step()
+	ctx, cancel := o.budget.StepFor(name)
 	defer cancel()
 	scope := o.budget.ScopeOf(ctx)
 	var res *providers.ProviderResult
@@ -95,7 +95,7 @@ func (o *Outcome) record(provider, scope string, err error) {
 func (o *Outcome) InvokeReport(prov providers.Provider, name, prompt string, opts providers.InvokeOptions,
 ) (report *core.Report, res *providers.ProviderResult, raw string, err error) {
 	attempt := func(stage, p string) (*providers.ProviderResult, string, error) {
-		ctx, cancel := o.budget.Step()
+		ctx, cancel := o.budget.StepFor(name)
 		defer cancel()
 		scope := o.budget.ScopeOf(ctx)
 		var r *providers.ProviderResult
@@ -181,13 +181,13 @@ func (o *Outcome) AddSynthesis(s *core.SynthesisResult) {
 
 // deadline returns the first call that died on a deadline, with the scope
 // recorded when it ran.
-func (o *Outcome) deadline() (scope string, err error) {
+func (o *Outcome) deadline() (provider, scope string, err error) {
 	for _, c := range o.calls {
 		if errors.Is(c.err, context.DeadlineExceeded) {
-			return c.scope, c.err
+			return c.provider, c.scope, c.err
 		}
 	}
-	return "", nil
+	return "", "", nil
 }
 
 // succeeded reports whether any call produced output.
@@ -226,8 +226,8 @@ func (o *Outcome) failed() bool {
 // line. Every case where the ceiling actually cut work short shows up as a call
 // that failed on a deadline, and is caught above.
 func (o *Outcome) Exit(what string) error {
-	if scope, err := o.deadline(); err != nil {
-		return &ExitError{Code: core.ExitTimeout, Message: timeoutMessage(o.budget, scope, err)}
+	if provider, scope, err := o.deadline(); err != nil {
+		return &ExitError{Code: core.ExitTimeout, Message: providerTimeoutMessage(o.budget, provider, scope, err)}
 	}
 	if !o.failed() {
 		return nil
