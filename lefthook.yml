@@ -2,6 +2,8 @@
 # pre-commit: fast checks (<3s) via make pre-commit
 # pre-push: full CI (<30s) via make ci
 
+rc: scripts/lefthook-env.sh
+
 pre-commit:
   commands:
     pre-commit:
