@@ -252,6 +252,7 @@ type grokResult struct {
 	Subtype      string                    `json:"subtype"`
 	IsError      bool                      `json:"is_error"`
 	Result       string                    `json:"result"`
+	StopReason   string                    `json:"stop_reason"`
 	SessionID    string                    `json:"session_id"`
 	TotalCostUSD float64                   `json:"total_cost_usd"`
 	Usage        grokUsage                 `json:"usage"`
@@ -322,7 +323,8 @@ func grokErrorKind(e string) (kind, msg string, ok bool) {
 // No response is not a hang: one high-effort call has thought for 476 s before
 // its first output.
 func grokProgress(res *core.SubprocessResult) string {
-	if last := parseGrokNDJSON(res.Stdout); last != nil {
+	// A "cancelled" result is grok answering dootsabha's own SIGTERM.
+	if last := parseGrokNDJSON(res.Stdout); last != nil && last.StopReason != "cancelled" {
 		if last.IsError {
 			return "grok had failed but had not exited: " + last.failure(res).Error()
 		}

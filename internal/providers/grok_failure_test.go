@@ -206,6 +206,16 @@ func TestGrokProviderTimeoutSaysWhetherGrokWasWorking(t *testing.T) {
 			"grok had answered but had not exited",
 		},
 		{
+			// Verbatim from grok 1.0.116 on SIGTERM: the result answers dootsabha's
+			// own stop, so it says nothing about how far grok got.
+			"stopped by dootsabha", strings.Join([]string{
+				grokSystemLine, toolTurn, result, textTurn,
+				`{"type":"result","subtype":"error_during_execution","is_error":true,"num_turns":2,` +
+					`"stop_reason":"cancelled","errors":["cancelled"],"session_id":"01a295fb"}`,
+			}, "\n"),
+			"grok was still working: 2 model responses, 3 tool calls, no answer yet",
+		},
+		{
 			"failed, then stalled on the way out", grokSystemLine + "\n" + grokSignedOutResult,
 			"grok had failed but had not exited: grok failed before starting a session: Not signed in.",
 		},
