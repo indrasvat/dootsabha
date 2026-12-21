@@ -116,6 +116,25 @@ func TestShortWindowNoteSurvivesAnEarlierTimeout(t *testing.T) {
 	if n := strings.Count(msg, "grok's 25m default"); n != 1 {
 		t.Errorf("note appears %d times, want once:\n%s", n, msg)
 	}
+	if !strings.Contains(msg, "grok also ran out of time:") {
+		t.Errorf("the note does not say it is about grok, not the leading codex timeout:\n%s", msg)
+	}
+}
+
+// When chair and fallback both run out, the fallback's deadline (here the
+// session's) is the one reported, as it was before failures were split.
+func TestBothSynthesisTimeoutsReportTheFallbacksDeadline(t *testing.T) {
+	cfg, _ := loadIsolatedConfig(t, "")
+	b := core.NewBudget(resolveTimeouts(0, 0, false, cfg)).WithWindows(providerWindows(0, cfg))
+	defer b.Close()
+	o := newOutcome(b)
+	o.FailSynthesis("grok", &core.FallbackError{
+		Chair: "grok", ChairErr: &scopedError{scope: core.TimeoutScopeInvocation, err: fmt.Errorf("grok invoke: %w", context.DeadlineExceeded)},
+		Fallback: "codex", Err: &scopedError{scope: core.TimeoutScopeSession, err: fmt.Errorf("codex invoke: %w", context.DeadlineExceeded)},
+	})
+	if msg := o.Exit("x").Error(); !strings.HasPrefix(msg, "session timeout") {
+		t.Errorf("exit = %q, want the fallback's session timeout", msg)
+	}
 }
 
 // run_started says which agents get a window other than timeout_ms.

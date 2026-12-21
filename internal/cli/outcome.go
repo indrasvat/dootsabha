@@ -75,17 +75,19 @@ func (o *Outcome) Invoke(stage string, prov providers.Provider, name, prompt str
 func (o *Outcome) Fail(provider string, err error) { o.record(provider, "", err) }
 
 // FailSynthesis records a synthesis that produced nothing. When the fallback
-// failed too, each failure goes to its own agent: chair first, as it ran first.
+// failed too, each failure goes to its own agent. The fallback is recorded
+// first: when both ran out of time, the later deadline (often the session's)
+// is the one to report.
 func (o *Outcome) FailSynthesis(chair string, err error) {
 	var fb *core.FallbackError
 	if !errors.As(err, &fb) {
 		o.Fail(chair, err)
 		return
 	}
+	o.Fail(fb.Fallback, fb.Err)
 	if fb.ChairErr != nil {
 		o.Fail(fb.Chair, fb.ChairErr)
 	}
-	o.Fail(fb.Fallback, fb.Err)
 }
 
 func (o *Outcome) record(provider, scope string, err error) {
@@ -206,15 +208,15 @@ func (o *Outcome) deadline() (provider, scope string, err error) {
 
 // laterNote is the short-window note of another agent that also ran out of its
 // own window, so the exit names it even when an earlier timeout leads.
-func (o *Outcome) laterNote(first string) string {
+func (o *Outcome) laterNote(first string) (provider, note string) {
 	for _, c := range o.calls {
 		if c.provider != first && c.scope == core.TimeoutScopeInvocation && errors.Is(c.err, context.DeadlineExceeded) {
 			if note := o.budget.NoteFor(c.provider); note != "" {
-				return note
+				return c.provider, note
 			}
 		}
 	}
-	return ""
+	return "", ""
 }
 
 // succeeded reports whether any call produced output.
@@ -255,8 +257,8 @@ func (o *Outcome) failed() bool {
 func (o *Outcome) Exit(what string) error {
 	if provider, scope, err := o.deadline(); err != nil {
 		msg := providerTimeoutMessage(o.budget, provider, scope, err)
-		if note := o.laterNote(provider); note != "" {
-			msg += " (" + note + ")"
+		if other, note := o.laterNote(provider); note != "" {
+			msg += fmt.Sprintf(" (%s also ran out of time: %s)", other, note)
 		}
 		return &ExitError{Code: core.ExitTimeout, Message: msg}
 	}
