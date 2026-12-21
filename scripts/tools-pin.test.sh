@@ -35,7 +35,8 @@ SH
 chmod +x "$tmp/path/go"
 
 status=0
-env -u MAKEFLAGS -u MFLAGS PATH="$tmp/path:$PATH" GOTOOLCHAIN=local make -C "$tmp/project" lint lint-fix fmt fmt-check hooks || status=$?
+env -u MAKEFLAGS -u MFLAGS -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT_INDEX_FILE -u GIT_PREFIX \
+  PATH="$tmp/path:$PATH" GOTOOLCHAIN=local make -C "$tmp/project" lint lint-fix fmt fmt-check hooks || status=$?
 if grep '^PATH:' "$TOOL_PIN_LOG"; then
   printf 'A check tool ran from PATH.\n' >&2
   exit 1
