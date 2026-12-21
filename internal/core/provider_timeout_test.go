@@ -12,8 +12,7 @@ import (
 // real runs, #54), so grok's own default window is 25m while every other
 // provider keeps the global 15m.
 func TestGrokDefaultWindowIs25m(t *testing.T) {
-	isolateHome(t)
-	t.Setenv("DOOTSABHA_TIMEOUT", "")
+	clearTimeoutEnv(t)
 	cfg, err := core.LoadConfig("")
 	if err != nil {
 		t.Fatalf("LoadConfig: %v", err)
@@ -74,7 +73,7 @@ func TestConfiguredWindowsForGrok(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			isolateHome(t)
+			clearTimeoutEnv(t)
 			if tt.env != "" {
 				t.Setenv("DOOTSABHA_TIMEOUT", tt.env)
 			}
@@ -102,8 +101,30 @@ func TestConfiguredWindowsForGrok(t *testing.T) {
 	}
 }
 
-func TestProviderTimeoutMustBeADuration(t *testing.T) {
+// clearTimeoutEnv isolates HOME and drops any timeout override the developer
+// exported, so each case sets only what it means to.
+func clearTimeoutEnv(t *testing.T) {
+	t.Helper()
 	isolateHome(t)
+	t.Setenv("DOOTSABHA_TIMEOUT", "")
+	t.Setenv("DOOTSABHA_PROVIDERS_GROK_TIMEOUT", "")
+}
+
+// config show reports the window grok's calls actually get.
+func TestConfigShowReportsTheEffectiveGrokWindow(t *testing.T) {
+	clearTimeoutEnv(t)
+	cfg, err := core.LoadConfig(writeTempConfig(t, "timeout: 10m\n"))
+	if err != nil {
+		t.Fatalf("LoadConfig: %v", err)
+	}
+	grok := cfg.RedactedView(true)["providers"].(map[string]any)["grok"].(map[string]any)
+	if grok["timeout"] != "10m" {
+		t.Errorf("config show: providers.grok.timeout = %v, want the 10m grok runs with", grok["timeout"])
+	}
+}
+
+func TestProviderTimeoutMustBeADuration(t *testing.T) {
+	clearTimeoutEnv(t)
 	path := writeTempConfig(t, "providers:\n  grok:\n    timeout: 25 minutes\n")
 	_, err := core.LoadConfig(path)
 	if err == nil || !strings.Contains(err.Error(), "providers.grok.timeout") {

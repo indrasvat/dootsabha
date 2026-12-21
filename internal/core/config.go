@@ -382,6 +382,15 @@ func ShortDuration(d time.Duration) string {
 // with "[REDACTED]" unless reveal is true.
 func (c *Config) RedactedView(reveal bool) map[string]any {
 	raw := c.v.AllSettings()
+	// Show the window a provider's calls actually get: a configured global
+	// timeout replaces a built-in provider default (see buildConfig).
+	if provs, ok := raw["providers"].(map[string]any); ok {
+		for name, pc := range c.Providers {
+			if entry, ok := provs[name].(map[string]any); ok && pc.Timeout > 0 {
+				entry["timeout"] = ShortDuration(pc.Timeout)
+			}
+		}
+	}
 	raw["config_source"] = map[string]any{
 		"type": c.Source.Type,
 		"path": c.Source.Path,

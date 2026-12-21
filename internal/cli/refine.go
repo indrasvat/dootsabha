@@ -132,7 +132,7 @@ Exit codes: 0 success, 2 bad command, 3 provider failed, 4 timeout, 5 partial re
 
 			progress.runStarted(run{
 				command: "refine", agents: append([]string{author}, reviewerNames...), author: author,
-				timeout: budget.PerInvoke(), sessionTimeout: budget.SessionLimit(),
+				timeout: budget.PerInvoke(), windows: budget.Windows(), sessionTimeout: budget.SessionLimit(),
 			})
 
 			totalStart := time.Now()

@@ -491,7 +491,7 @@ func runDiffReview(cmd *cobra.Command, args []string, o diffReview) error {
 	}
 	progress.runStarted(run{
 		command: "review", agents: reviewers,
-		timeout: budget.PerInvoke(), sessionTimeout: budget.SessionLimit(),
+		timeout: budget.PerInvoke(), windows: budget.Windows(), sessionTimeout: budget.SessionLimit(),
 	})
 
 	rc := output.NewRenderContext(os.Stdout, jsonOutput)

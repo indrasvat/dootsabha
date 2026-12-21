@@ -144,7 +144,7 @@ working tree changed, 6 config error`,
 
 			progress.runStarted(run{
 				command: "review", agents: []string{author, reviewer}, author: author,
-				timeout: budget.PerInvoke(), sessionTimeout: budget.SessionLimit(),
+				timeout: budget.PerInvoke(), windows: budget.Windows(), sessionTimeout: budget.SessionLimit(),
 			})
 
 			// Step 1: Invoke author.

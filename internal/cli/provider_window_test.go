@@ -16,6 +16,7 @@ func loadIsolatedConfig(t *testing.T, yaml string) (*core.Config, string) {
 	t.Helper()
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("DOOTSABHA_TIMEOUT", "")
+	t.Setenv("DOOTSABHA_PROVIDERS_GROK_TIMEOUT", "")
 	path := os.DevNull
 	if yaml != "" {
 		path = filepath.Join(t.TempDir(), "config.yaml")
@@ -83,5 +84,50 @@ func TestShortConfiguredTimeoutIsFlaggedOnceWhenGrokRunsOut(t *testing.T) {
 	}
 	if e := providerError(b, "codex", scoped); strings.Contains(e.Message, "default") {
 		t.Errorf("codex entry carries grok's note: %q", e.Message)
+	}
+}
+
+// A synthesis whose fallback also failed is charged to each agent: the chair's
+// provider error to the chair, the fallback's timeout to the fallback's window.
+func TestFailedSynthesisFallbackIsChargedToTheFallback(t *testing.T) {
+	cfg, _ := loadIsolatedConfig(t, "timeout: 10m\n")
+	b := core.NewBudget(resolveTimeouts(0, 0, false, cfg)).WithWindows(providerWindows(0, cfg))
+	defer b.Close()
+	o := newOutcome(b)
+	o.FailSynthesis("grok", &core.FallbackError{
+		Chair: "grok", ChairErr: fmt.Errorf("grok: API error"),
+		Fallback: "codex", Err: &scopedError{scope: core.TimeoutScopeInvocation, err: fmt.Errorf("codex invoke: %w", context.DeadlineExceeded)},
+	})
+	msg := o.Exit("x").Error()
+	if !strings.Contains(msg, "codex invoke") || strings.Contains(msg, "grok's 25m default") {
+		t.Errorf("exit charges the fallback's timeout to the chair:\n%s", msg)
+	}
+}
+
+// The short-window note survives an earlier timeout from another agent.
+func TestShortWindowNoteSurvivesAnEarlierTimeout(t *testing.T) {
+	cfg, _ := loadIsolatedConfig(t, "timeout: 10m\n")
+	b := core.NewBudget(resolveTimeouts(0, 0, false, cfg)).WithWindows(providerWindows(0, cfg))
+	defer b.Close()
+	o := newOutcome(b)
+	o.record("codex", core.TimeoutScopeInvocation, fmt.Errorf("codex invoke: %w", context.DeadlineExceeded))
+	o.record("grok", core.TimeoutScopeInvocation, fmt.Errorf("grok invoke: %w", context.DeadlineExceeded))
+	msg := o.Exit("x").Error()
+	if n := strings.Count(msg, "grok's 25m default"); n != 1 {
+		t.Errorf("note appears %d times, want once:\n%s", n, msg)
+	}
+}
+
+// run_started says which agents get a window other than timeout_ms.
+func TestProgressRunStartedNamesPerAgentWindows(t *testing.T) {
+	p, path := newTestLog(t)
+	p.runStarted(run{
+		command: "review", agents: []string{"codex", "grok"}, timeout: 15 * time.Minute,
+		windows: map[string]time.Duration{"grok": 25 * time.Minute, "agy": 30 * time.Minute},
+	})
+	ev := readEvents(t, path)[0]
+	got, ok := ev["timeouts_ms"].(map[string]any)
+	if !ok || len(got) != 1 || got["grok"] != float64(1500000) {
+		t.Errorf("timeouts_ms = %v, want {grok: 1500000} only", ev["timeouts_ms"])
 	}
 }

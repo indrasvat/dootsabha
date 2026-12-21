@@ -54,9 +54,10 @@ Notes when using it:
 - It is the slowest agent: at high effort one review in three runs past 15m
   (p90 1276 s over 36 runs), so grok's calls get their own 25m window
   (`providers.grok.timeout`) while the others keep `timeout`. `--timeout` still
-  sets every agent's window. A config `timeout` set below 25m applies to grok
-  too, and a grok timeout then names it: `(timeout 10m in <file> is shorter
-  than grok's 25m default; raise it, or set providers.grok.timeout)`.
+  sets every agent's window. A config `timeout` applies to grok too unless the
+  config also sets `providers.grok.timeout` (the shipped skeleton does). Below
+  25m, a grok timeout then names it: `(timeout 10m in <file> is shorter than
+  grok's 25m default; raise it, or set providers.grok.timeout)`.
 - दूतसभा forwards its per-call budget to grok's headless retry deadline
   (`GROK_HEADLESS_RETRY_DEADLINE_SECS`), the same way it forwards agy's. grok
   1.0.116 otherwise ends any model call that thinks silently for 300 s, which

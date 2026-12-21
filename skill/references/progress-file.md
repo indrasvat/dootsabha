@@ -55,6 +55,7 @@ within a schema version; none is renamed or removed, and no value changes meanin
 | `chair` | `council` only |
 | `author` | `review` and `refine` only |
 | `timeout_ms` | budget for one call |
+| `timeouts_ms` | agents whose call budget differs from `timeout_ms` (grok's 25m), e.g. `{"grok":1500000}`; absent when none |
 | `session_timeout_ms` | ceiling for the whole run; `0` = none (`consult` has none) |
 
 A run that fails before it begins — a config error (`6`), an unknown agent (`2`) —
