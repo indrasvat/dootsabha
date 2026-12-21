@@ -53,6 +53,17 @@ Notes when using it:
 - दूतसभा never rewrites an explicitly configured `providers.grok.model`.
 - It is the slowest agent: a ~30 KB review prompt has taken 15–22 minutes per
   call, past the 15m default. Give it `--timeout 25m` for large prompts.
+- दूतसभा forwards its per-call budget to grok's headless retry deadline
+  (`GROK_HEADLESS_RETRY_DEADLINE_SECS`), the same way it forwards agy's. grok
+  1.0.116 otherwise ends any model call that thinks silently for 300 s, which
+  exits **3** for a call that still had budget.
+- A grok failure names its kind: `grok retry_deadline: …` (grok's own
+  `error_kind`), `grok failed before starting a session: …` (sign-in or config;
+  the model was never reached), or `grok: …`. A timeout adds what grok had done:
+  `grok was still working: 21 model responses, 34 tool calls, no answer yet`, or
+  `grok had not returned a model response yet`. Neither means hung: one
+  high-effort call has thought for 476 s before its first output. Retry with a
+  longer `--timeout`.
 - dootsabha runs grok **read-only** (`--sandbox read-only`) and with an isolated
   `$HOME`, so it cannot write files and does not inherit the caller's Claude Code
   skills, hooks, MCP servers, or `CLAUDE.md`.

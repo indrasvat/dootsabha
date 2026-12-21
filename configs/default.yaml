@@ -59,7 +59,9 @@ providers:
     #   --permission-mode bypassPermissions, --always-approve
     #   --no-plan, --no-subagents, --no-auto-update, -m
     # grok also runs with an isolated $HOME so it does not inherit the caller's
-    # Claude Code harness (skills, hooks, MCP servers, CLAUDE.md).
+    # Claude Code harness (skills, hooks, MCP servers, CLAUDE.md), and with
+    # GROK_HEADLESS_RETRY_DEADLINE_SECS set to dootsabha's own budget + margin,
+    # so grok's 300s silent-thinking deadline cannot end a call first.
 
 # Council deliberation settings.
 council:

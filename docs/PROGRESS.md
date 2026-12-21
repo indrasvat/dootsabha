@@ -241,6 +241,10 @@ All 4 items addressed in PRD v1.6.
   complete round confirms it; a no-change round re-asks unverified findings (#48).
   A SIGPIPE exit removes the range checkout; exported alternates resolve as git
   resolves them (#52).
+- grok gets the call's own budget as its headless retry deadline, so grok 1.0.116's
+  300 s default no longer ends silent high-effort thinking with exit 3. Its failures
+  name their kind (`retry_deadline`, failed before a session, or as written), and a
+  timeout says how far grok got (model responses, tool calls, or none yet) (#54).
 
 ### What Works End-to-End (712)
 
