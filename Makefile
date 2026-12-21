@@ -24,6 +24,17 @@ COVERAGE_DIR  := coverage
 
 .DEFAULT_GOAL := help
 
+override GOTOOLCHAIN := go$(shell awk '/^go /{print $$2}' go.mod)
+export GOTOOLCHAIN
+
+TOOLS_BIN := .local/bin/$(GOTOOLCHAIN)
+GOLANGCI_VERSION := v2.9.0
+GOFUMPT_VERSION := v0.12.0
+LEFTHOOK_VERSION := v1.13.6
+GOLANGCI := $(TOOLS_BIN)/$(GOLANGCI_VERSION)/golangci-lint
+GOFUMPT := $(TOOLS_BIN)/$(GOFUMPT_VERSION)/gofumpt
+LEFTHOOK := $(TOOLS_BIN)/$(LEFTHOOK_VERSION)/lefthook
+
 # ── Build ────────────────────────────────────────────────────────────────────
 
 .PHONY: build
@@ -91,27 +102,23 @@ test-all: test test-race test-binary test-agent ## Run all test layers (L4 is sh
 # ── Lint & Format ─────────────────────────────────────────────────────────────
 
 .PHONY: lint
-lint: ## Run golangci-lint (excludes _spikes)
-	golangci-lint run $(GO_DIRS)
+lint: $(GOLANGCI) ## Run golangci-lint (excludes _spikes)
+	"$(GOLANGCI)" run $(GO_DIRS)
 
 .PHONY: lint-fix
-lint-fix: ## Run golangci-lint with auto-fix (excludes _spikes)
-	golangci-lint run --fix $(GO_DIRS)
+lint-fix: $(GOLANGCI) ## Run golangci-lint with auto-fix (excludes _spikes)
+	"$(GOLANGCI)" run --fix $(GO_DIRS)
 
 # Directories to format/check (excludes _spikes — separate modules)
 GO_DIRS := ./cmd/... ./internal/... ./proto/... ./plugins/...
 
 .PHONY: fmt
-fmt: ## Format code with gofumpt (excludes _spikes)
-	gofumpt -w $(shell go list -f '{{.Dir}}' $(GO_DIRS))
+fmt: $(GOFUMPT) ## Format code with gofumpt (excludes _spikes)
+	dirs=$$(go list -f '{{.Dir}}' $(GO_DIRS)) && "$(GOFUMPT)" -w $$dirs
 
 .PHONY: fmt-check
-fmt-check: ## Check formatting (non-destructive, excludes _spikes)
-	@if ! command -v gofumpt >/dev/null 2>&1; then \
-		printf "$(COLOR_YELLOW)>> gofumpt not found, installing...$(COLOR_RESET)\n"; \
-		go install mvdan.cc/gofumpt@latest; \
-	fi
-	@UNFORMATTED=$$(gofumpt -l $(shell go list -f '{{.Dir}}' $(GO_DIRS))); \
+fmt-check: $(GOFUMPT) ## Check formatting (non-destructive, excludes _spikes)
+	@dirs=$$(go list -f '{{.Dir}}' $(GO_DIRS)) && UNFORMATTED=$$("$(GOFUMPT)" -l $$dirs) || exit $$?; \
 	if [ -n "$$UNFORMATTED" ]; then \
 		printf "$(COLOR_RED)>> Formatting issues in:$(COLOR_RESET)\n$$UNFORMATTED\n"; \
 		exit 1; \
@@ -152,13 +159,13 @@ verify: ## Run go mod verify
 pre-commit: fmt-check vet fix-check ## Fast pre-commit checks (<3s): fmt+vet+fix-check
 
 .PHONY: ci
-ci: lint vet test ## Full CI gate: lint+vet+test (<30s)
+ci: tools-pin-check lint vet test ## Full CI gate: lint+vet+test (<30s)
 
 .PHONY: ci-fast
 ci-fast: fmt vet test ## Fast CI: fmt+vet+test
 
 .PHONY: check
-check: fmt-check fix-check lint vet test test-binary test-install ## Full quality suite: fmt+fix+lint+vet+test+smoke
+check: tools-pin-check fmt-check fix-check lint vet test test-binary test-install ## Full quality suite: fmt+fix+lint+vet+test+smoke
 
 # ── Extensions ───────────────────────────────────────────────────────────────
 
@@ -216,27 +223,25 @@ proto: ## Regenerate protobuf Go code from .proto files
 # ── Tools ─────────────────────────────────────────────────────────────────────
 
 .PHONY: tools
-tools: ## Install dev tools (golangci-lint, gofumpt, lefthook)
-	@printf "$(COLOR_BLUE)>> Installing golangci-lint...$(COLOR_RESET)\n"
-	@curl -sSfL https://raw.githubusercontent.com/golangci/golangci-lint/master/install.sh | sh -s -- -b $$(go env GOPATH)/bin v2.9.0
-	@printf "$(COLOR_BLUE)>> Installing gofumpt...$(COLOR_RESET)\n"
-	go install mvdan.cc/gofumpt@latest
-	@printf "$(COLOR_BLUE)>> Installing lefthook...$(COLOR_RESET)\n"
-	go install github.com/evilmartians/lefthook@latest
-	@printf "$(COLOR_GREEN)>> Tools installed$(COLOR_RESET)\n"
+tools: $(GOLANGCI) $(GOFUMPT) $(LEFTHOOK) ## Install development tools
+
+$(GOLANGCI): TOOL := github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$(GOLANGCI_VERSION)
+$(GOFUMPT): TOOL := mvdan.cc/gofumpt@$(GOFUMPT_VERSION)
+$(LEFTHOOK): TOOL := github.com/evilmartians/lefthook@$(LEFTHOOK_VERSION)
+$(GOLANGCI) $(GOFUMPT) $(LEFTHOOK):
+	@printf 'Installing %s with %s\n' "$(TOOL)" "$(GOTOOLCHAIN)" >&2
+	@GOBIN="$(abspath $(@D))" go install "$(TOOL)" >&2
+
+.PHONY: tools-pin-check lefthook-path
+tools-pin-check:
+	bash scripts/tools-pin.test.sh
+
+lefthook-path: $(LEFTHOOK)
+	@printf '%s\n' "$(LEFTHOOK)"
 
 .PHONY: hooks
-hooks: ## Install git hooks via lefthook (idempotent, safe to call repeatedly)
-	@if ! command -v lefthook >/dev/null 2>&1; then \
-		printf "$(COLOR_BLUE)>> Installing lefthook...$(COLOR_RESET)\n"; \
-		go install github.com/evilmartians/lefthook@latest; \
-	fi
-	@if [ ! -f .git/hooks/pre-commit ] || ! grep -q lefthook .git/hooks/pre-commit 2>/dev/null; then \
-		printf "$(COLOR_BLUE)>> Installing git hooks...$(COLOR_RESET)\n"; \
-		lefthook install; \
-	else \
-		printf "$(COLOR_GREEN)>> Hooks already installed$(COLOR_RESET)\n"; \
-	fi
+hooks: $(LEFTHOOK) ## Install git hooks via lefthook (idempotent, safe to call repeatedly)
+	"$(LEFTHOOK)" install
 
 .PHONY: version
 version: ## Show version info
