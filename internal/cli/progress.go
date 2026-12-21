@@ -287,16 +287,17 @@ func addProgressFlag(cmd *cobra.Command) {
 }
 
 type runStartedEvent struct {
-	TS               string   `json:"ts"`
-	Event            string   `json:"event"`
-	SchemaVersion    int      `json:"schema_version"`
-	Command          string   `json:"command"`
-	PID              int      `json:"pid"`
-	Agents           []string `json:"agents"`
-	Chair            string   `json:"chair,omitempty"`
-	Author           string   `json:"author,omitempty"`
-	TimeoutMs        int64    `json:"timeout_ms"`
-	SessionTimeoutMs int64    `json:"session_timeout_ms"`
+	TS               string           `json:"ts"`
+	Event            string           `json:"event"`
+	SchemaVersion    int              `json:"schema_version"`
+	Command          string           `json:"command"`
+	PID              int              `json:"pid"`
+	Agents           []string         `json:"agents"`
+	Chair            string           `json:"chair,omitempty"`
+	Author           string           `json:"author,omitempty"`
+	TimeoutMs        int64            `json:"timeout_ms"`
+	TimeoutsMs       map[string]int64 `json:"timeouts_ms,omitempty"` // agents whose window is not timeout_ms
+	SessionTimeoutMs int64            `json:"session_timeout_ms"`
 }
 
 type callStartedEvent struct {
@@ -333,6 +334,7 @@ type run struct {
 	agents         []string
 	chair, author  string
 	timeout        time.Duration
+	windows        map[string]time.Duration // per-agent windows that replace timeout
 	sessionTimeout time.Duration
 }
 
@@ -340,12 +342,21 @@ func (p *progressLog) runStarted(r run) {
 	if p == nil {
 		return
 	}
+	var windows map[string]int64
+	for _, a := range r.agents {
+		if d, ok := r.windows[a]; ok && d != r.timeout {
+			if windows == nil {
+				windows = map[string]int64{}
+			}
+			windows[a] = d.Milliseconds()
+		}
+	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.write(runStartedEvent{
 		TS: stamp(time.Now()), Event: "run_started", SchemaVersion: progressSchemaVersion,
 		Command: r.command, PID: os.Getpid(), Agents: r.agents, Chair: r.chair, Author: r.author,
-		TimeoutMs: r.timeout.Milliseconds(), SessionTimeoutMs: r.sessionTimeout.Milliseconds(),
+		TimeoutMs: r.timeout.Milliseconds(), TimeoutsMs: windows, SessionTimeoutMs: r.sessionTimeout.Milliseconds(),
 	})
 }
 

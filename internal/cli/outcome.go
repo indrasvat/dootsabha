@@ -56,7 +56,7 @@ func newOutcome(b *core.Budget) *Outcome { return &Outcome{budget: b} }
 //
 // stage names the call in the progress file.
 func (o *Outcome) Invoke(stage string, prov providers.Provider, name, prompt string, opts providers.InvokeOptions) (*providers.ProviderResult, error) {
-	ctx, cancel := o.budget.Step()
+	ctx, cancel := o.budget.StepFor(name)
 	defer cancel()
 	scope := o.budget.ScopeOf(ctx)
 	var res *providers.ProviderResult
@@ -73,6 +73,22 @@ func (o *Outcome) Invoke(stage string, prov providers.Provider, name, prompt str
 // such failures are invisible to the exit decision, which is the whole class of
 // defect this type exists to close.
 func (o *Outcome) Fail(provider string, err error) { o.record(provider, "", err) }
+
+// FailSynthesis records a synthesis that produced nothing. When the fallback
+// failed too, each failure goes to its own agent. The fallback is recorded
+// first: when both ran out of time, the later deadline (often the session's)
+// is the one to report.
+func (o *Outcome) FailSynthesis(chair string, err error) {
+	var fb *core.FallbackError
+	if !errors.As(err, &fb) {
+		o.Fail(chair, err)
+		return
+	}
+	o.Fail(fb.Fallback, fb.Err)
+	if fb.ChairErr != nil {
+		o.Fail(fb.Chair, fb.ChairErr)
+	}
+}
 
 func (o *Outcome) record(provider, scope string, err error) {
 	if scope == "" {
@@ -95,7 +111,7 @@ func (o *Outcome) record(provider, scope string, err error) {
 func (o *Outcome) InvokeReport(prov providers.Provider, name, prompt string, opts providers.InvokeOptions,
 ) (report *core.Report, res *providers.ProviderResult, raw string, err error) {
 	attempt := func(stage, p string) (*providers.ProviderResult, string, error) {
-		ctx, cancel := o.budget.Step()
+		ctx, cancel := o.budget.StepFor(name)
 		defer cancel()
 		scope := o.budget.ScopeOf(ctx)
 		var r *providers.ProviderResult
@@ -181,13 +197,26 @@ func (o *Outcome) AddSynthesis(s *core.SynthesisResult) {
 
 // deadline returns the first call that died on a deadline, with the scope
 // recorded when it ran.
-func (o *Outcome) deadline() (scope string, err error) {
+func (o *Outcome) deadline() (provider, scope string, err error) {
 	for _, c := range o.calls {
 		if errors.Is(c.err, context.DeadlineExceeded) {
-			return c.scope, c.err
+			return c.provider, c.scope, c.err
 		}
 	}
-	return "", nil
+	return "", "", nil
+}
+
+// laterNote is the short-window note of another agent that also ran out of its
+// own window, so the exit names it even when an earlier timeout leads.
+func (o *Outcome) laterNote(first string) (provider, note string) {
+	for _, c := range o.calls {
+		if c.provider != first && c.scope == core.TimeoutScopeInvocation && errors.Is(c.err, context.DeadlineExceeded) {
+			if note := o.budget.NoteFor(c.provider); note != "" {
+				return c.provider, note
+			}
+		}
+	}
+	return "", ""
 }
 
 // succeeded reports whether any call produced output.
@@ -226,8 +255,12 @@ func (o *Outcome) failed() bool {
 // line. Every case where the ceiling actually cut work short shows up as a call
 // that failed on a deadline, and is caught above.
 func (o *Outcome) Exit(what string) error {
-	if scope, err := o.deadline(); err != nil {
-		return &ExitError{Code: core.ExitTimeout, Message: timeoutMessage(o.budget, scope, err)}
+	if provider, scope, err := o.deadline(); err != nil {
+		msg := providerTimeoutMessage(o.budget, provider, scope, err)
+		if other, note := o.laterNote(provider); note != "" {
+			msg += fmt.Sprintf(" (%s also ran out of time: %s)", other, note)
+		}
+		return &ExitError{Code: core.ExitTimeout, Message: msg}
 	}
 	if !o.failed() {
 		return nil

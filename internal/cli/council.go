@@ -93,11 +93,11 @@ Exit codes: 0 success, 2 bad command, 3 all agents failed, 4 timeout, 5 partial 
 			// multi-round councils repeat all three. Each call gets its own
 			// window inside one pipeline ceiling (issue #20); the engine derives
 			// the per-invocation context from InvokeOptions.Timeout.
-			budget := newBudget(cmd, cfg, councilSteps(cfg, splitAgentList(agents)))
+			budget := newBudget(cmd, cfg, councilSteps(cfg, splitAgentList(agents)), splitAgentList(agents))
 			defer budget.Close()
 			outcome := newOutcome(budget)
 			ctx := budget.Session()
-			invokeOpts := core.InvokeOptions{Timeout: budget.PerInvoke()}
+			invokeOpts := core.InvokeOptions{Timeout: budget.PerInvoke(), Timeouts: budget.Windows()}
 
 			// Parse agent names.
 			agentNames := splitAgentList(agents)
@@ -121,7 +121,7 @@ Exit codes: 0 success, 2 bad command, 3 all agents failed, 4 timeout, 5 partial 
 			}
 			progress.runStarted(run{
 				command: "council", agents: agentNames, chair: cfg.Council.Chair,
-				timeout: budget.PerInvoke(), sessionTimeout: budget.SessionLimit(),
+				timeout: budget.PerInvoke(), windows: budget.Windows(), sessionTimeout: budget.SessionLimit(),
 			})
 
 			eng := core.NewEngine(coreAgents, cfg)
@@ -235,7 +235,7 @@ Exit codes: 0 success, 2 bad command, 3 all agents failed, 4 timeout, 5 partial 
 					// payload and is usable, so Exit sees a partial rather than a
 					// total failure. Synthesize can fail without any agent having
 					// been reachable, so record it explicitly.
-					outcome.Fail(cfg.Council.Chair, err)
+					outcome.FailSynthesis(cfg.Council.Chair, err)
 					return outcome.Exit(fmt.Sprintf("synthesis: %s", err))
 				}
 

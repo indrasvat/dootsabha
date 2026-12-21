@@ -40,6 +40,15 @@ type InvokeOptions struct {
 	Model    string
 	MaxTurns int
 	Timeout  time.Duration
+	Timeouts map[string]time.Duration // per-provider windows that replace Timeout
+}
+
+// TimeoutFor returns the per-call window for provider.
+func (o InvokeOptions) TimeoutFor(provider string) time.Duration {
+	if d, ok := o.Timeouts[provider]; ok {
+		return d
+	}
+	return o.Timeout
 }
 
 // InvokeResult holds the output of a successful agent invocation (mirrors providers.ProviderResult).
@@ -142,7 +151,7 @@ func (e *Engine) invokeOne(ctx context.Context, agent Agent, prompt string, opts
 	// opts.Timeout is a budget for THIS call, not a share of one pipeline-wide
 	// deadline (issue #20). Without a fresh window here, whatever an earlier
 	// stage spent would be charged to this agent.
-	stepCtx, cancel := StepContext(ctx, opts.Timeout)
+	stepCtx, cancel := StepContext(ctx, opts.TimeoutFor(name))
 	defer cancel()
 
 	result, err := agent.Invoke(stepCtx, prompt, opts)

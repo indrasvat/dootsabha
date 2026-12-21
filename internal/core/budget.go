@@ -36,6 +36,35 @@ type Budget struct {
 	cancel    context.CancelFunc
 	perInvoke time.Duration
 	session   time.Duration
+	windows   map[string]time.Duration // a provider's own per-call window
+	notes     map[string]string        // why a provider's window is short
+}
+
+// WithWindows gives the named providers their own per-call windows; every
+// other provider keeps perInvoke. notes explain a window shorter than the
+// provider's default, for the timeout message. Call before the first step.
+func (b *Budget) WithWindows(windows map[string]time.Duration, notes map[string]string) *Budget {
+	b.windows, b.notes = windows, notes
+	return b
+}
+
+// PerInvokeFor returns provider's per-invocation limit (0 = unbounded).
+func (b *Budget) PerInvokeFor(provider string) time.Duration {
+	if d, ok := b.windows[provider]; ok {
+		return d
+	}
+	return b.perInvoke
+}
+
+// Windows returns every provider-specific window, for the engine's InvokeOptions.
+func (b *Budget) Windows() map[string]time.Duration { return b.windows }
+
+// NoteFor explains why provider's window is shorter than its default, or "".
+func (b *Budget) NoteFor(provider string) string { return b.notes[provider] }
+
+// StepFor is Step with provider's own window.
+func (b *Budget) StepFor(provider string) (context.Context, context.CancelFunc) {
+	return StepContext(b.ctx, b.PerInvokeFor(provider))
 }
 
 // NewBudget creates a pipeline budget. Either duration may be 0 (or negative,

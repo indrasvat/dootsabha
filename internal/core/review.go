@@ -103,7 +103,7 @@ func (e *Engine) reviewOne(ctx context.Context, reviewer DispatchResult, all []D
 
 	// A fresh window per reviewer (issue #20) — peer review runs after dispatch,
 	// so under a shared deadline it started with whatever dispatch left behind.
-	stepCtx, cancel := StepContext(ctx, opts.Timeout)
+	stepCtx, cancel := StepContext(ctx, opts.TimeoutFor(reviewer.Provider))
 	defer cancel()
 
 	result, err := agent.Invoke(stepCtx, prompt, opts)

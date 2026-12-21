@@ -126,7 +126,8 @@ tool: 2 minutes by default, 10 at most).
   match too. To cancel, `kill` the pid in the progress file's `run_started`.
 - **Budgets:** `--timeout` bounds each agent call, `--session-timeout` the whole
   run (built-in 15m and 75m; a config file can set others: `dootsabha config
-  show --json`). With grok and a large diff, use `--timeout 25m`.
+  show --json`). grok gets 25m per call (`providers.grok.timeout`); a run
+  that ends early reports it.
 - Watching a progress file, or parsing its other events:
   [references/progress-file.md](references/progress-file.md).
 
@@ -136,7 +137,7 @@ tool: 2 minutes by default, 10 at most).
 |---|---|---|
 | 0 | complete (a `FIX` verdict is a complete review) | act on the verdict |
 | 5 | some agents failed, or the working tree changed; output usable | use it; see `.errors[]` (council: `.dispatch[].error`); check `git status` if `.meta.tree_changed` |
-| 4 | an agent ran out of time | the message names `--timeout` or `--session-timeout` |
+| 4 | an agent ran out of time | the message names the limit that fired and, when a config value made it short, which one; raise that |
 | 3 | no agent gave a usable answer | read the errors; retry with other agents |
 | 2 | bad command, or the round cap | fix the command, or stop reviewing |
 | 6 | config missing or invalid | fix the config |

@@ -45,7 +45,7 @@ func (e *Engine) Synthesize(ctx context.Context, dispatches []DispatchResult, re
 		// below must not inherit the chair's spent window, and a provider that
 		// panics must not leak the timer.
 		result, err := func() (*InvokeResult, error) {
-			chairCtx, cancel := StepContext(ctx, opts.Timeout)
+			chairCtx, cancel := StepContext(ctx, opts.TimeoutFor(chairName))
 			defer cancel()
 			return chair.Invoke(chairCtx, prompt, opts)
 		}()
@@ -84,17 +84,14 @@ func (e *Engine) Synthesize(ctx context.Context, dispatches []DispatchResult, re
 	e.notify(fallbackName, ProgressStarted)
 	// The chair may have burned its whole window before failing; the fallback
 	// still gets a full one, or it would be reported broken for being second.
-	fallbackCtx, cancelFallback := StepContext(ctx, opts.Timeout)
+	fallbackCtx, cancelFallback := StepContext(ctx, opts.TimeoutFor(fallbackName))
 	defer cancelFallback()
 	result, err := fallback.Invoke(fallbackCtx, prompt, opts)
 	if err != nil {
 		e.notify(fallbackName, ProgressFailed)
 		// Same reasoning: a chair that timed out before a fallback that failed
 		// some other way is still a run that timed out.
-		if chairErr != nil {
-			return nil, fmt.Errorf("synthesize fallback %s: %w (after chair %s: %w)", fallbackName, err, chairName, chairErr)
-		}
-		return nil, fmt.Errorf("synthesize fallback %s: %w", fallbackName, err)
+		return nil, &FallbackError{Chair: chairName, ChairErr: chairErr, Fallback: fallbackName, Err: err}
 	}
 
 	e.notify(fallbackName, ProgressDone)
@@ -108,6 +105,30 @@ func (e *Engine) Synthesize(ctx context.Context, dispatches []DispatchResult, re
 		TokensIn:      result.TokensIn,
 		TokensOut:     result.TokensOut,
 	}, nil
+}
+
+// FallbackError is a synthesis whose fallback failed as well. It keeps which
+// agent each failure belongs to, so a timeout is reported against the window
+// of the agent that actually ran out.
+type FallbackError struct {
+	Chair    string
+	ChairErr error // nil when the chair was not configured
+	Fallback string
+	Err      error
+}
+
+func (e *FallbackError) Error() string {
+	if e.ChairErr != nil {
+		return fmt.Sprintf("synthesize fallback %s: %v (after chair %s: %v)", e.Fallback, e.Err, e.Chair, e.ChairErr)
+	}
+	return fmt.Sprintf("synthesize fallback %s: %v", e.Fallback, e.Err)
+}
+
+func (e *FallbackError) Unwrap() []error {
+	if e.ChairErr != nil {
+		return []error{e.Err, e.ChairErr}
+	}
+	return []error{e.Err}
 }
 
 // findAgent returns the named agent or nil if not found.

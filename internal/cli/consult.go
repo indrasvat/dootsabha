@@ -58,10 +58,13 @@ Exit codes: 0 success, 2 bad command, 3 provider failed, 4 timeout, 6 config err
 			}
 
 			timeout := globalTimeout
-			if timeout == 0 {
+			if timeout <= 0 {
+				timeout = cfg.Providers[agent].Timeout
+			}
+			if timeout <= 0 {
 				timeout = cfg.Timeout
 			}
-			if timeout == 0 {
+			if timeout <= 0 {
 				timeout = core.DefaultInvokeTimeout
 			}
 
