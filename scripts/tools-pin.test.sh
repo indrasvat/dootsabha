@@ -3,28 +3,35 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 tmp=$(mktemp -d)
+tmp=$(cd "$tmp" && pwd -P)
 trap 'rm -rf "$tmp"' EXIT
 export TOOL_PIN_LOG="$tmp/tools.log"
-export EXPECTED_GO
-EXPECTED_GO="go$(awk '/^go /{print $2}' go.mod)"
 : >"$TOOL_PIN_LOG"
-mkdir -p "$tmp/path" "$tmp/project"
+mkdir -p "$tmp/path" "$tmp/project" "$tmp/pinned"
 cp "${1:-.}/Makefile" "${1:-.}/go.mod" "$tmp/project/"
+export EXPECTED_GO PIN_TEST_TOOLS PIN_TEST_STUBS
+EXPECTED_GO="go$(awk '/^go /{print $2}' "$tmp/project/go.mod")"
+PIN_TEST_TOOLS="$tmp/project/.local/bin/$EXPECTED_GO"
+PIN_TEST_STUBS="$tmp/pinned"
 
-for entry in golangci-lint:GOLANGCI gofumpt:GOFUMPT lefthook:LEFTHOOK; do
-  tool=${entry%:*}
-  variable=${entry#*:}_VERSION
-  version=$(awk -v key="$variable" '$1 == key && $2 == ":=" {print $3}' Makefile)
-  bin="$tmp/project/.local/bin/$EXPECTED_GO/$version"
-  mkdir -p "$bin"
+for tool in golangci-lint gofumpt lefthook; do
   # shellcheck disable=SC2016 # variables expand when the stub runs
   printf '#!/bin/sh\nprintf "PATH: %%s\\n" "${0##*/}" >>"$TOOL_PIN_LOG"\nexit 97\n' >"$tmp/path/$tool"
   # shellcheck disable=SC2016 # variables expand when the stub runs
-  printf '#!/bin/sh\ntest "$GOTOOLCHAIN" = "$EXPECTED_GO" || exit 98\nprintf "pinned: %%s %%s\\n" "${0##*/}" "$*" >>"$TOOL_PIN_LOG"\n' >"$bin/$tool"
-  chmod +x "$bin/$tool" "$tmp/path/$tool"
+  printf '#!/bin/sh\ntest "$GOTOOLCHAIN" = "$EXPECTED_GO" || exit 98\nprintf "pinned: %%s %%s\\n" "${0##*/}" "$*" >>"$TOOL_PIN_LOG"\n' >"$PIN_TEST_STUBS/$tool"
+  chmod +x "$PIN_TEST_STUBS/$tool" "$tmp/path/$tool"
 done
-# shellcheck disable=SC2016 # variables expand when the stub runs
-printf '#!/bin/sh\ntest "$GOTOOLCHAIN" = "$EXPECTED_GO"\n' >"$tmp/path/go"
+cat >"$tmp/path/go" <<'SH'
+#!/bin/sh
+set -eu
+test "$GOTOOLCHAIN" = "$EXPECTED_GO"
+if [ "$1" = install ]; then
+  package=${2%@*}
+  test "$GOBIN" = "$PIN_TEST_TOOLS/${2##*@}"
+  mkdir -p "$GOBIN"
+  cp "$PIN_TEST_STUBS/${package##*/}" "$GOBIN/"
+fi
+SH
 chmod +x "$tmp/path/go"
 
 status=0

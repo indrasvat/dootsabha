@@ -38,7 +38,8 @@ LEFTHOOK := $(TOOLS_BIN)/$(LEFTHOOK_VERSION)/lefthook
 # ── Build ────────────────────────────────────────────────────────────────────
 
 .PHONY: build
-build: hooks ## Build binary to bin/dootsabha (auto-installs hooks)
+build: ## Build binary to bin/dootsabha (installs hooks when available)
+	-@$(MAKE) --no-print-directory hooks
 	@mkdir -p $(BIN_DIR)
 	@printf "$(COLOR_BLUE)>> Building $(BINARY_NAME)...$(COLOR_RESET)\n"
 	CGO_ENABLED=0 go build -trimpath -ldflags "$(LDFLAGS)" -o $(BIN_DIR)/$(BINARY_NAME) $(CMD_PATH)
@@ -241,7 +242,10 @@ lefthook-path: $(LEFTHOOK)
 
 .PHONY: hooks
 hooks: $(LEFTHOOK) ## Install git hooks via lefthook (idempotent, safe to call repeatedly)
-	"$(LEFTHOOK)" install
+	@if hook=$$(git rev-parse --git-path hooks/pre-commit 2>/dev/null) && \
+		grep -Fq 'scripts/lefthook-env.sh' "$$hook" 2>/dev/null && "$(LEFTHOOK)" check-install; then \
+		printf "$(COLOR_GREEN)>> Hooks already installed$(COLOR_RESET)\n"; \
+	else "$(LEFTHOOK)" install; fi
 
 .PHONY: version
 version: ## Show version info
