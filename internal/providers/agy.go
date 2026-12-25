@@ -80,6 +80,19 @@ type agyResponse struct {
 	Response       string   `json:"response"`
 	Error          string   `json:"error"`
 	Usage          agyUsage `json:"usage"`
+	// DeniedActions names the tools print mode refused (agy 1.1.27+).
+	DeniedActions json.RawMessage `json:"denied_actions"`
+}
+
+// emptyError explains a turn that exited 0 with no answer.
+func (r *agyResponse) emptyError() error {
+	if msg := strings.TrimSpace(r.Error); msg != "" {
+		return fmt.Errorf("agy: %s", core.TruncateString(msg, agyErrorMaxBytes))
+	}
+	if err := refusedError("agy", refusedTools(r.DeniedActions, "display_name", "action")); err != nil {
+		return err
+	}
+	return fmt.Errorf("agy invoke: empty response")
 }
 
 // agyUsage is agy's token accounting. Counts are json.Number so a float or an
@@ -132,7 +145,7 @@ func (p *AgyProvider) Name() string { return "agy" }
 //
 //	exit != 0                     → failure; message from JSON `error`, else stderr
 //	exit == 0, response non-empty → success; non-SUCCESS status logged, not fatal
-//	exit == 0, response empty     → failure; JSON `error` if agy gave one
+//	exit == 0, response empty     → failure; JSON `error`, else the refused tools
 func (p *AgyProvider) Invoke(ctx context.Context, prompt string, opts InvokeOptions) (*ProviderResult, error) {
 	pc := p.providerConfig()
 
@@ -188,10 +201,7 @@ func (p *AgyProvider) Invoke(ctx context.Context, prompt string, opts InvokeOpti
 
 	content := strings.TrimSpace(resp.Response)
 	if content == "" {
-		if msg := strings.TrimSpace(resp.Error); msg != "" {
-			return nil, fmt.Errorf("agy: %s", core.TruncateString(msg, agyErrorMaxBytes))
-		}
-		return nil, fmt.Errorf("agy invoke: empty response")
+		return nil, resp.emptyError()
 	}
 
 	// A tool failed inside a still-usable turn. Warn is the default level in text
@@ -215,23 +225,54 @@ func (p *AgyProvider) Invoke(ctx context.Context, prompt string, opts InvokeOpti
 	}, nil
 }
 
+// agyReviewSettings are the permissions of a review of the checkout at root, for
+// that session only. They replace the user's own rules.
+//
+// In print mode a tool that must ask ends the turn with no answer (issue #60);
+// a denied one does not, so every other kind of action is denied. A read outside
+// root still asks: deny outranks allow, so denying it would deny root too.
+// toolPermission is set because "strict" asks even when an allow rule matches.
+func agyReviewSettings(root string) (string, error) {
+	b, err := json.Marshal(map[string]any{
+		"toolPermission": "request-review",
+		"permissions": map[string][]string{
+			"allow": {"read_file(" + root + ")"},
+			"deny":  {"write_file(*)", "command(*)", "read_url(*)", "execute_url(*)", "mcp(*)"},
+		},
+	})
+	return string(b), err
+}
+
+// agyReviewPreamble goes before the prompt of a review; %s is the checkout.
+const agyReviewPreamble = `The repository is at %s, not in your working directory, which is empty. ` +
+	"Read its files by absolute path, and nothing outside it. You cannot run commands, write files or use the web.\n\n"
+
 // invokeReview runs agy for a review: the prompt as one stream-json event on
 // stdin, --mode plan, the schema from a file, and the answer from the result
 // event. Verified on agy 1.5.18: `--print=` must be attached, or --print takes
 // the next flag as its value; the input event is
 // {"event":"user","message":{"content":…}}.
 //
-// --mode plan is only a prompt prefix in agy, not enforcement, and nothing
-// else in agy stops a write. So agy runs in an empty scratch directory: the
-// diff rides in the prompt, agy needs nothing from the repository, and a write
-// lands in the scratch directory rather than in the checkout. The caller's
-// working-tree check stays as the backstop.
+// --mode plan is only a prompt prefix; agyReviewSettings enforces read-only.
+// The empty scratch directory keeps a reviewed branch's hooks and settings from
+// loading. The caller's working-tree check stays as the backstop.
 func (p *AgyProvider) invokeReview(ctx context.Context, pc core.ProviderConfig, model, prompt string, opts InvokeOptions) (*ProviderResult, error) {
+	if opts.Root == "" {
+		return nil, fmt.Errorf("agy invoke: a review needs the path of the checkout")
+	}
+	settings, err := agyReviewSettings(opts.Root)
+	if err != nil {
+		return nil, fmt.Errorf("agy invoke: %w", err)
+	}
+	prompt = fmt.Sprintf(agyReviewPreamble, opts.Root) + prompt
 	event, err := json.Marshal(map[string]any{"event": "user", "message": map[string]string{"content": prompt}})
 	if err != nil {
 		return nil, fmt.Errorf("agy invoke: %w", err)
 	}
-	args := []string{"--print=", "--mode", "plan", "--input-format", "stream-json", "--output-format", "stream-json"}
+	args := []string{
+		"--print=", "--mode", "plan", "--input-format", "stream-json", "--output-format", "stream-json",
+		"--sandbox", "--settings", settings,
+	}
 	if model != "" {
 		args = append(args, "--model", model)
 	}
@@ -282,10 +323,7 @@ func (p *AgyProvider) invokeReview(ctx context.Context, pc core.ProviderConfig, 
 		content = string(result.StructuredOutput)
 	}
 	if content == "" {
-		if msg := strings.TrimSpace(result.Error); msg != "" {
-			return nil, fmt.Errorf("agy: %s", core.TruncateString(msg, agyErrorMaxBytes))
-		}
-		return nil, fmt.Errorf("agy invoke: empty response")
+		return nil, result.emptyError()
 	}
 	return &ProviderResult{
 		Content:   content,

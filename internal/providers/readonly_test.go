@@ -106,7 +106,7 @@ func TestReviewModeKeepsThePromptOffArgvAndIsReadOnly(t *testing.T) {
 			r := &reviewRunner{stdout: []byte(c.stdout)}
 			prompt := "Review this diff.\n" + secretDiff
 			res, err := c.make(defaultConfig(t), r).Invoke(context.Background(), prompt,
-				providers.InvokeOptions{ReadOnly: true, Schema: core.ReviewSchema})
+				providers.InvokeOptions{ReadOnly: true, Schema: core.ReviewSchema, Root: "/work/repo"})
 			if err != nil {
 				t.Fatalf("Invoke: %v", err)
 			}
@@ -129,8 +129,8 @@ func TestReviewModeKeepsThePromptOffArgvAndIsReadOnly(t *testing.T) {
 				t.Errorf("schema not passed: %q", got)
 			}
 			if c.name == "agy" {
-				// agy cannot be made read-only, so it runs where there is
-				// nothing to write over: an empty directory, removed after.
+				// agy runs outside the checkout, so a reviewed branch's hooks
+				// never load: an empty directory, removed after.
 				if r.dir == "" || r.dirEntries != 0 {
 					t.Errorf("agy ran in %q with %d entries; want a fresh empty directory", r.dir, r.dirEntries)
 				}
@@ -172,7 +172,7 @@ func argAfter(args []string, flag string) string {
 func TestGrokReviewUsesStructuredOutputWhenTextIsEmpty(t *testing.T) {
 	r := &reviewRunner{stdout: []byte(`{"type":"result","subtype":"success","is_error":false,"result":"","structured_output":` + answer + `}` + "\n")}
 	res, err := providers.NewGrokProvider(defaultConfig(t), r).Invoke(context.Background(), "p",
-		providers.InvokeOptions{ReadOnly: true, Schema: core.ReviewSchema})
+		providers.InvokeOptions{ReadOnly: true, Schema: core.ReviewSchema, Root: "/work/repo"})
 	if err != nil || res.Content != answer {
 		t.Fatalf("got %v, %v; want the structured answer", res, err)
 	}
@@ -183,16 +183,17 @@ func TestGrokReviewUsesStructuredOutputWhenTextIsEmpty(t *testing.T) {
 // --settings/--tools/--add-dir and codex's sandbox spellings never reach argv.
 func TestReviewModeIgnoresConfigFlagsThatReopenWrites(t *testing.T) {
 	cfg := defaultConfig(t)
+	const settings = `{"permissions":{"allow":["Bash","Write"]}}`
 	hostile := map[string][]string{
 		"claude": {
-			"--settings", `{"permissions":{"allow":["Bash","Write"]}}`, "--tools", "Bash,Write",
+			"--settings", settings, "--tools", "Bash,Write",
 			"--add-dir", "/", "--permission-prompt-tool", "mcp__x__y", "--allowedTools", "Bash", "Write",
 		},
 		"codex": {
 			"--sandbox", "danger-full-access", "-sworkspace-write", "--yolo", "-c", `sandbox_mode="danger-full-access"`,
 			"--add-dir", "/", "-c", "model_reasoning_effort=high",
 		},
-		"agy": {"--dangerously-skip-permissions", "--mode", "agent", "--add-dir", "/"},
+		"agy": {"--dangerously-skip-permissions", "--mode", "agent", "--add-dir", "/", "--settings", settings},
 	}
 	for name, flags := range hostile {
 		pc := cfg.Providers[name]
@@ -223,10 +224,10 @@ func TestReviewModeIgnoresConfigFlagsThatReopenWrites(t *testing.T) {
 			p      providers.Provider
 			r      *reviewRunner
 			banned []string
-		}{p, r, []string{"--settings", "Bash,Write", "/", "danger-full-access", "-sworkspace-write", "--yolo", "agent", "Write", "mcp__x__y", "--dangerously-skip-permissions"}}
+		}{p, r, []string{settings, "Bash,Write", "/", "danger-full-access", "-sworkspace-write", "--yolo", "agent", "Write", "mcp__x__y", "--dangerously-skip-permissions"}}
 	}
 	for name, c := range cases {
-		if _, err := c.p.Invoke(context.Background(), "p", providers.InvokeOptions{ReadOnly: true, Schema: core.ReviewSchema}); err != nil {
+		if _, err := c.p.Invoke(context.Background(), "p", providers.InvokeOptions{ReadOnly: true, Schema: core.ReviewSchema, Root: "/work/repo"}); err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
 		for _, b := range c.banned {
@@ -246,7 +247,7 @@ func TestReviewModeIgnoresConfigFlagsThatReopenWrites(t *testing.T) {
 func TestGrokReviewHasNoMemory(t *testing.T) {
 	r := &reviewRunner{stdout: []byte(`{"type":"result","subtype":"success","is_error":false,"result":"x","structured_output":` + answer + `}` + "\n")}
 	if _, err := providers.NewGrokProvider(defaultConfig(t), r).Invoke(context.Background(), "p",
-		providers.InvokeOptions{ReadOnly: true, Schema: core.ReviewSchema}); err != nil {
+		providers.InvokeOptions{ReadOnly: true, Schema: core.ReviewSchema, Root: "/work/repo"}); err != nil {
 		t.Fatal(err)
 	}
 	if !slices.Contains(r.args, "--no-memory") {
@@ -263,7 +264,7 @@ func TestAgyReviewResolvesARelativeBinary(t *testing.T) {
 	cfg.Providers["agy"] = pc
 	r := &binRunner{reviewRunner: reviewRunner{stdout: []byte(`{"event":"result","result":{"status":"SUCCESS","response":"d","structured_output":` + answer + `}}` + "\n")}}
 	if _, err := providers.NewAgyProvider(cfg, r).Invoke(context.Background(), "p",
-		providers.InvokeOptions{ReadOnly: true, Schema: core.ReviewSchema}); err != nil {
+		providers.InvokeOptions{ReadOnly: true, Schema: core.ReviewSchema, Root: "/work/repo"}); err != nil {
 		t.Fatal(err)
 	}
 	wd, _ := os.Getwd()

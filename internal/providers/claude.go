@@ -39,6 +39,8 @@ type claudeResponse struct {
 	ModelUsage   map[string]claudeModel `json:"modelUsage"` // empty map on error
 	// StructuredOutput is the --json-schema answer (claude 2.1.332).
 	StructuredOutput json.RawMessage `json:"structured_output"`
+	// PermissionDenials names the tools claude was refused.
+	PermissionDenials json.RawMessage `json:"permission_denials"`
 }
 
 type claudeUsage struct {
@@ -120,6 +122,11 @@ func (p *ClaudeProvider) Invoke(ctx context.Context, prompt string, opts InvokeO
 	content := resp.Result
 	if opts.Schema != nil && hasJSON(resp.StructuredOutput) {
 		content = string(resp.StructuredOutput)
+	}
+	if strings.TrimSpace(content) == "" {
+		if err := refusedError("claude", refusedTools(resp.PermissionDenials, "tool_name")); err != nil {
+			return nil, err
+		}
 	}
 	result := &ProviderResult{
 		Content:   content,

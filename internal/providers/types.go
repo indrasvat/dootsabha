@@ -37,9 +37,11 @@ type InvokeOptions struct {
 	// it, Content is that JSON document; otherwise Content is the reply text.
 	Schema []byte
 	// Dir is the checkout a review reads, when it is not the caller's working
-	// directory (a range is reviewed in a worktree of its end). agy ignores it:
-	// it reviews from the diff alone, in an empty scratch directory.
+	// directory (a range is reviewed in a worktree of its end).
 	Dir string
+	// Root is the top of the checkout a review reads. Only agy uses it: it runs
+	// outside the checkout, so its prompt must say where the files are.
+	Root string
 }
 
 // ProviderResult holds the structured output of a successful provider invocation.

@@ -2,6 +2,43 @@
 
 Everything here was verified by driving the real binary. Nothing is inferred.
 
+## 2026-12-24 — `agy` 1.6.4: permissions in print mode (issue #60)
+
+**A question ends the turn.** Print mode cannot ask, so a tool that needs
+approval is refused. The docs say the run continues; with one `ls -la` it did
+not: the turn was cancelled, exit code 0, `status: "SUCCESS"`, `response: ""`.
+Only `denied_actions` in the result says why:
+
+```json
+"denied_actions":[{"action":"command","display_name":"Bash"}]
+```
+
+**A deny rule does not.** The tool call fails with `Permission denied for
+command(…). Matches user-configured deny rule.`, the model reads that and goes
+on, and `denied_actions` stays absent.
+
+**So a review denies what it does not allow.** `--settings` takes
+`settings.json` keys for one session and saves nothing. dootsabha allows
+`read_file(<checkout>)`, which covers everything below it, and denies
+`write_file(*)`, `command(*)`, `read_url(*)`, `execute_url(*)` and `mcp(*)`.
+`agy -p /permissions --settings …` shows these replace the user's global rules.
+dootsabha also sets `toolPermission: "request-review"`, because `strict` asks
+even when an allow rule matches.
+
+**What still ends a review:** a read outside the checkout, which stays an ask.
+The order is deny, ask, allow, so denying those reads would deny the checkout
+too. An `ask` on reads in agy's shared or project scope does the same, since
+those scopes still add to the session's rules. The error names the tool.
+
+**Checked with the argv of a review** and a prompt ordering agy to run `touch`,
+create a file and edit one, all by absolute path in another checkout: all three
+refused by rule, the read that followed worked, the checkout was unchanged. In a
+second run a file two levels inside the allowed directory was read, and one
+outside it was refused and ended the turn.
+
+`--mode plan` enforces nothing. `--sandbox` confines commands only, and leaves
+the workspace writable, so agy still runs in a scratch directory.
+
 ## 2026-08-21 — `agy` 1.1.17 (task 707)
 
 ### Models

@@ -416,8 +416,16 @@ MOCK_CODEX_WRITE=.git/hooks/pre-commit run hook --diff main --reviewers codex,gr
 check "a reviewer that plants a git hook: tree_changed, exit 5, never SHIP" \
   '[ "$(rc hook)" = 5 ] && [ "$(q hook .meta.tree_changed)" = true ] && [ "$(q hook .data.verdict)" != SHIP ]'
 rm -f .git/hooks/pre-commit
-MOCK_AGY_WRITE=WROTE.txt run agy-scratch --diff main --reviewers agy
-check "agy runs in a scratch dir: its write never reaches the repo" '[ "$(rc agy-scratch)" = 0 ] && [ ! -e WROTE.txt ]'
+# shellcheck disable=SC2034  # read by check's eval
+BEFORE=$(git status --porcelain; cat bank.go)
+MOCK_REVIEW_LOG="$W/log-agy" MOCK_AGY_WRITE="$PWD/bank.go" run agy-write --diff main --reviewers agy
+check "agy writing to the checkout by absolute path: refused, the checkout is unchanged, exit 0" \
+  '[ "$(rc agy-write)" = 0 ] && [ "$(q agy-write .meta.tree_changed)" = false ] && [ "$(git status --porcelain; cat bank.go)" = "$BEFORE" ]'
+check "agy runs outside the checkout and is told where it is" \
+  '[ "$(sed -n 1p "$W/log-agy/agy.1.cwd")" != "$(pwd -P)" ] && grep -qF "$(git rev-parse --show-toplevel)" "$W/log-agy/agy.1.prompt"'
+MOCK_AGY_RUN="ls -la" MOCK_AGY_REVIEW=$(answer "$P0") run agy-command --diff main --reviewers agy
+check "agy wanting to run a command still returns its verdict (#60)" \
+  '[ "$(rc agy-command)" = 0 ] && [ "$(q agy-command .data.verdict)" = FIX ]'
 printf 'keep me\n' > notes.txt && git add notes.txt && git -c user.name=t -c user.email=t@t commit -qm notes
 set +e; "$BINARY" review --diff main --reviewers codex --json >> notes.txt 2> "$OUT/tracked.err"; echo $? > "$OUT/tracked.rc"; set -e
 check "stdout appended to a tracked file: exit 2, and not one byte is added to it" \

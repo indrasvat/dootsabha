@@ -43,6 +43,7 @@ type codexItem struct {
 	Type    string `json:"type"`              // "reasoning" | "agent_message" | "error"
 	Text    string `json:"text,omitempty"`    // for reasoning + agent_message
 	Message string `json:"message,omitempty"` // for type=="error"
+	Status  string `json:"status,omitempty"`  // of a tool call; "declined" when it was refused permission
 }
 
 // codexUsage is embedded in turn.completed events.
@@ -178,6 +179,7 @@ func (p *CodexProvider) providerConfig() core.ProviderConfig {
 // limit causes failures on large JSONL lines (GitHub issue #4).
 func parseCodexJSONL(data []byte) (agentMsg string, usage *codexUsage, err error) {
 	var fatalErr string
+	var refused []string
 	for line := range bytes.SplitSeq(data, []byte("\n")) {
 		line = bytes.TrimSpace(line)
 		if len(line) == 0 {
@@ -192,6 +194,9 @@ func parseCodexJSONL(data []byte) (agentMsg string, usage *codexUsage, err error
 		case "item.completed":
 			if ev.Item != nil && ev.Item.Type == "agent_message" {
 				agentMsg = ev.Item.Text // last-write-wins for multiple messages
+			}
+			if ev.Item != nil && ev.Item.Status == "declined" {
+				refused = append(refused, ev.Item.Type)
 			}
 			// item.type=="error" and item.type=="reasoning" are skipped (non-fatal)
 		case "turn.completed":
@@ -210,6 +215,9 @@ func parseCodexJSONL(data []byte) (agentMsg string, usage *codexUsage, err error
 	}
 	if agentMsg == "" && fatalErr != "" {
 		return "", usage, fmt.Errorf("%s", fatalErr)
+	}
+	if agentMsg == "" {
+		return "", usage, refusedError("codex", refused)
 	}
 	return agentMsg, usage, nil
 }
