@@ -144,7 +144,7 @@ A run killed with SIGKILL can leave a checkout behind; delete it.
 | codex | `--sandbox read-only` | stdin |
 | claude | `--tools Read,Grep,Glob` (no other tool exists), `--permission-mode dontAsk`, `--strict-mcp-config`, `--setting-sources user` (a reviewed branch's `.claude/settings.json` hooks never load) | stdin |
 | grok | `--sandbox read-only` (allows temp-dir writes by design), `--no-memory` (its cross-session memory made it review an earlier version) | a private temp file |
-| agy | runs in an empty scratch directory (agy has no enforced read-only mode) | stdin, as a stream-json event |
+| agy | `--settings` for that session: `read_file(*)` allowed; writes, commands, web and MCP denied, in place of your own rules. `--sandbox`. Runs outside the checkout, so a reviewed branch's hooks never load. Needs agy 1.5.8+ | stdin, as a stream-json event |
 
 The diff is in the prompt, so no agent needs tools to see it. The prompt never
 appears in argv, where any local user could read it with `ps`. In review mode a
@@ -171,6 +171,8 @@ was a nearby edit to something else.
 `errors[]` entries are `{provider, stage, kind, scope?, message}`. `kind` is
 `provider`, `timeout`, `usage` or `config`; `scope` (`invocation` or `session`)
 says which budget a timeout hit. `stage: "tree_check"` reports a changed tree.
+`agy was refused permission to use Bash, …` names the tool an agent stopped on
+(agy, claude and codex report it; grok does not).
 
 | Exit | When |
 |---|---|

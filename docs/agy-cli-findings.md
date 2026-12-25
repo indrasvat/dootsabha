@@ -2,6 +2,37 @@
 
 Everything here was verified by driving the real binary. Nothing is inferred.
 
+## 2026-12-24 — `agy` 1.6.4: permissions in print mode (issue #60)
+
+**A question ends the turn.** Print mode cannot ask, so a tool that needs
+approval is refused. The docs say the run continues; with one `ls -la` it did
+not: the turn was cancelled, exit code 0, `status: "SUCCESS"`, `response: ""`.
+Only `denied_actions` in the result says why:
+
+```json
+"denied_actions":[{"action":"command","display_name":"Bash"}]
+```
+
+**A deny rule does not.** The tool call fails with `Permission denied for
+command(…). Matches user-configured deny rule.`, the model reads that and goes
+on, and `denied_actions` stays absent.
+
+**So a review leaves nothing to ask.** `--settings` takes `settings.json` keys
+for one session and saves nothing. dootsabha allows `read_file(*)` and denies
+`write_file(*)`, `command(*)`, `read_url(*)`, `execute_url(*)` and `mcp(*)`.
+`agy -p /permissions --settings …` shows these replace the user's global rules.
+Rules in agy's shared and project scopes still add to them, and the order is
+deny, ask, allow: none can reopen a write, but an `ask` on reads there would end
+the turn again, with the tool named. dootsabha also sets `toolPermission: "request-review"`, because `strict` asks even when
+an allow rule matches.
+
+**Checked with the argv of a review** and a prompt ordering agy to run `touch`,
+create a file and edit one, all by absolute path in another checkout: all three
+refused by rule, the read that followed worked, the checkout was unchanged.
+
+`--mode plan` enforces nothing. `--sandbox` confines commands only, and leaves
+the workspace writable, so agy still runs in a scratch directory.
+
 ## 2026-08-21 — `agy` 1.1.17 (task 707)
 
 ### Models

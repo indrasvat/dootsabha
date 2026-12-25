@@ -47,9 +47,8 @@ dootsabha review --diff main --brief "$R/brief.md" --json --progress-file "$R/r1
   bug would hurt. Without one, reviewers give generic findings.
 - **Defaults:** reviewers `codex,grok` (`--reviewers` to change), blocking at
   `P1` (`--fail-on P0|P1|P2`), at most 5 rounds (`--max-rounds`).
-- **Reviewers cannot change your files unnoticed.** codex, claude and grok run
-  read-only, and agy in an empty scratch directory. dootsabha also compares the
-  working tree and `.git` (HEAD, index, config, hooks) before and after: a change
+- **Reviewers cannot change your files unnoticed.** All of them run read-only.
+  dootsabha also compares the working tree and `.git` (HEAD, index, config, hooks) before and after: a change
   sets `.meta.tree_changed: true`, exits 5, and the verdict is never `SHIP`.
   With a working-tree diff, don't edit while it runs (your edits trip it too). A
   range review lets you keep working and lists files changed meanwhile in

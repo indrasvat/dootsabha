@@ -3,7 +3,7 @@
 # Emits the `--output-format json` envelope dootsabha parses, or plain text.
 set -euo pipefail
 MOCK_ARGV=("$@")
-PROMPT="" INPUT="" SCHEMA=""
+PROMPT="" INPUT="" SCHEMA="" SETTINGS="{}"
 FORMAT="text"
 # The mock ECHOES the model it was handed, so an integration test can prove
 # dootsabha forwards it instead of asserting a hardcoded string against itself.
@@ -25,6 +25,7 @@ while [[ $# -gt 0 ]]; do
     --effort|--agent|--mode) shift 2 ;;
     --input-format) INPUT="$2"; shift 2 ;;
     --json-schema) SCHEMA="$2"; shift 2 ;;
+    --settings) SETTINGS="$2"; shift 2 ;;
     *) PROMPT="${PROMPT:-$1}"; shift ;;
   esac
 done
@@ -35,6 +36,17 @@ if [[ "$INPUT" == "stream-json" ]]; then
   # One {"event":"user","message":{"content":…}} line, as the real CLI takes it.
   PROMPT=$(python3 -c 'import json,sys; print(json.loads(sys.stdin.readline())["message"]["content"], end="")')
   [[ -z "$SCHEMA" || -s "$SCHEMA" ]] || { echo "mock agy: schema file missing" >&2; exit 2; }
+  # Permission rules as the real CLI (1.6.4) applies them. A denied tool is
+  # refused and the turn goes on. A command no rule covers must ask; print mode
+  # refuses it and the turn ends with no answer.
+  denies() { jq -e --arg rule "$1(*)" '.permissions.deny // [] | index($rule)' <<<"$SETTINGS" >/dev/null; }
+  if denies write_file; then unset MOCK_AGY_WRITE; fi
+  if denies command; then
+    unset MOCK_AGY_RUN
+  elif [[ -n "${MOCK_AGY_RUN:-}" ]]; then
+    echo '{"event":"result","result":{"conversation_id":"mock-agy","status":"SUCCESS","response":"","denied_actions":[{"action":"command","display_name":"Bash"}]}}'
+    exit 0
+  fi
   review_answer agy "$PROMPT"
   if [[ -n "$REVIEW_PROSE" ]]; then STRUCT=null; else STRUCT=$ANSWER; fi
   echo '{"event":"init","conversation_id":"mock-agy"}'

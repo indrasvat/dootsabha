@@ -516,7 +516,7 @@ func runDiffReview(cmd *cobra.Command, args []string, o diffReview) error {
 		}
 	} else {
 		prompt := core.BuildReviewPrompt(!deltaMode, doc.Meta.Round, o.diff, doc.Data.Brief, diff, open)
-		opts := providers.InvokeOptions{Model: o.model, Timeout: budget.PerInvoke(), ReadOnly: true, Schema: core.ReviewSchema}
+		opts := providers.InvokeOptions{Model: o.model, Timeout: budget.PerInvoke(), ReadOnly: true, Schema: core.ReviewSchema, Root: where.Root}
 		if where != repo {
 			opts.Dir = where.Root
 		}
