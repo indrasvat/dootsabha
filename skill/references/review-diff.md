@@ -144,7 +144,7 @@ A run killed with SIGKILL can leave a checkout behind; delete it.
 | codex | `--sandbox read-only` | stdin |
 | claude | `--tools Read,Grep,Glob` (no other tool exists), `--permission-mode dontAsk`, `--strict-mcp-config`, `--setting-sources user` (a reviewed branch's `.claude/settings.json` hooks never load) | stdin |
 | grok | `--sandbox read-only` (allows temp-dir writes by design), `--no-memory` (its cross-session memory made it review an earlier version) | a private temp file |
-| agy | `--settings` for that session: `read_file(*)` allowed; writes, commands, web and MCP denied, in place of your own rules. `--sandbox`. Runs outside the checkout, so a reviewed branch's hooks never load. Needs agy 1.5.8+ | stdin, as a stream-json event |
+| agy | `--settings` for that session: reads of the checkout allowed; writes, commands, web and MCP denied, in place of your own rules. A read elsewhere is refused and ends its review. `--sandbox`. Runs outside the checkout, so a reviewed branch's hooks never load. Needs agy 1.5.8+ | stdin, as a stream-json event |
 
 The diff is in the prompt, so no agent needs tools to see it. The prompt never
 appears in argv, where any local user could read it with `ps`. In review mode a

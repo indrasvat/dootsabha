@@ -17,18 +17,24 @@ Only `denied_actions` in the result says why:
 command(…). Matches user-configured deny rule.`, the model reads that and goes
 on, and `denied_actions` stays absent.
 
-**So a review leaves nothing to ask.** `--settings` takes `settings.json` keys
-for one session and saves nothing. dootsabha allows `read_file(*)` and denies
+**So a review denies what it does not allow.** `--settings` takes
+`settings.json` keys for one session and saves nothing. dootsabha allows
+`read_file(<checkout>)`, which covers everything below it, and denies
 `write_file(*)`, `command(*)`, `read_url(*)`, `execute_url(*)` and `mcp(*)`.
 `agy -p /permissions --settings …` shows these replace the user's global rules.
-Rules in agy's shared and project scopes still add to them, and the order is
-deny, ask, allow: none can reopen a write, but an `ask` on reads there would end
-the turn again, with the tool named. dootsabha also sets `toolPermission: "request-review"`, because `strict` asks even when
-an allow rule matches.
+dootsabha also sets `toolPermission: "request-review"`, because `strict` asks
+even when an allow rule matches.
+
+**What still ends a review:** a read outside the checkout, which stays an ask.
+The order is deny, ask, allow, so denying those reads would deny the checkout
+too. An `ask` on reads in agy's shared or project scope does the same, since
+those scopes still add to the session's rules. The error names the tool.
 
 **Checked with the argv of a review** and a prompt ordering agy to run `touch`,
 create a file and edit one, all by absolute path in another checkout: all three
-refused by rule, the read that followed worked, the checkout was unchanged.
+refused by rule, the read that followed worked, the checkout was unchanged. In a
+second run a file two levels inside the allowed directory was read, and one
+outside it was refused and ended the turn.
 
 `--mode plan` enforces nothing. `--sandbox` confines commands only, and leaves
 the workspace writable, so agy still runs in a scratch directory.

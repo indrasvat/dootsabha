@@ -18,7 +18,7 @@ const agyRefused = `{"conversation_id":"ba969d0c","status":"SUCCESS","response":
 // TestARefusedPermissionIsNamed (issue #60): an agent that stopped because a
 // permission was refused used to fail with "empty response".
 func TestARefusedPermissionIsNamed(t *testing.T) {
-	review := providers.InvokeOptions{ReadOnly: true, Schema: core.ReviewSchema}
+	review := providers.InvokeOptions{ReadOnly: true, Schema: core.ReviewSchema, Root: "/work/repo"}
 	cases := []struct {
 		name   string
 		make   func(*core.Config, providers.Runner) providers.Provider
@@ -63,18 +63,19 @@ func TestARefusedPermissionIsNamed(t *testing.T) {
 func TestARefusalDoesNotDiscardAnAnswer(t *testing.T) {
 	r := &reviewRunner{stdout: []byte(`{"event":"result","result":{"status":"SUCCESS","response":"x","structured_output":` + answer +
 		`,"denied_actions":[{"action":"command","display_name":"Bash"}]}}` + "\n")}
-	res, err := newAgy(defaultConfig(t), r).Invoke(context.Background(), "p", providers.InvokeOptions{ReadOnly: true, Schema: core.ReviewSchema})
+	res, err := newAgy(defaultConfig(t), r).Invoke(context.Background(), "p", providers.InvokeOptions{ReadOnly: true, Schema: core.ReviewSchema, Root: "/work/repo"})
 	if err != nil || res.Content != answer {
 		t.Fatalf("got %v, %v; want the answer", res, err)
 	}
 }
 
-// TestAgyReviewLeavesNothingToAsk — in print mode a permission agy must ask for
-// ends the turn. So a review allows reads and denies everything else outright.
-func TestAgyReviewLeavesNothingToAsk(t *testing.T) {
+// TestAgyReviewPermissions — in print mode a permission agy must ask for ends the
+// turn. So a review denies every action but reading, and allows reading only the
+// checkout: a hostile diff could ask for a private file elsewhere.
+func TestAgyReviewPermissions(t *testing.T) {
 	r := &reviewRunner{stdout: []byte(`{"event":"result","result":{"response":"x","structured_output":` + answer + `}}` + "\n")}
 	if _, err := newAgy(defaultConfig(t), r).Invoke(context.Background(), "the prompt",
-		providers.InvokeOptions{ReadOnly: true, Schema: core.ReviewSchema, Root: "/work/repo"}); err != nil {
+		providers.InvokeOptions{ReadOnly: true, Schema: core.ReviewSchema, Root: "/work/my repo"}); err != nil {
 		t.Fatal(err)
 	}
 	var s struct {
@@ -87,8 +88,8 @@ func TestAgyReviewLeavesNothingToAsk(t *testing.T) {
 	if s.ToolPermission != "request-review" {
 		t.Errorf("toolPermission = %q; a user's \"strict\" would ask even for reads", s.ToolPermission)
 	}
-	if !slices.Equal(s.Permissions.Allow, []string{"read_file(*)"}) {
-		t.Errorf("allow = %q, want reads only", s.Permissions.Allow)
+	if !slices.Equal(s.Permissions.Allow, []string{"read_file(/work/my repo)"}) {
+		t.Errorf("allow = %q, want reads of the checkout only", s.Permissions.Allow)
 	}
 	for _, d := range []string{"write_file(*)", "command(*)", "read_url(*)", "execute_url(*)", "mcp(*)"} {
 		if !slices.Contains(s.Permissions.Deny, d) {
@@ -99,8 +100,17 @@ func TestAgyReviewLeavesNothingToAsk(t *testing.T) {
 		t.Errorf("argv lacks --sandbox: %q", r.args)
 	}
 	// agy runs in an empty directory, so it must be told where the code is.
-	if !strings.Contains(r.stdin, "/work/repo") || !strings.Contains(r.stdin, "the prompt") {
+	if !strings.Contains(r.stdin, "/work/my repo") || !strings.Contains(r.stdin, "the prompt") {
 		t.Errorf("stdin lacks the repository path or the prompt: %q", r.stdin)
+	}
+}
+
+// TestAgyReviewNeedsACheckout — a read rule with no path could cover every file.
+func TestAgyReviewNeedsACheckout(t *testing.T) {
+	r := &reviewRunner{}
+	_, err := newAgy(defaultConfig(t), r).Invoke(context.Background(), "p", providers.InvokeOptions{ReadOnly: true})
+	if err == nil || r.args != nil {
+		t.Fatalf("agy ran with no checkout to read: err=%v argv=%q", err, r.args)
 	}
 }
 

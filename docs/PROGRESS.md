@@ -246,7 +246,7 @@ All 4 items addressed in PRD v1.6.
   name their kind (`retry_deadline`, failed before a session, or as written), and a
   timeout says how far grok got (model responses, tool calls, or none yet) (#54).
 - agy reviews no longer end empty when agy wants to run a command: a review allows
-  agy to read files and denies everything else, so nothing is left to ask. An agent
+  agy to read the checkout and denies commands, writes, the web and MCP. An agent
   that stops on a refused permission fails with the tool's name (#60).
 
 ### What Works End-to-End (712)

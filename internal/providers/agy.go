@@ -225,17 +225,27 @@ func (p *AgyProvider) Invoke(ctx context.Context, prompt string, opts InvokeOpti
 	}, nil
 }
 
-// agyReviewSettings are the permissions of a review, for that session only.
+// agyReviewSettings are the permissions of a review of the checkout at root, for
+// that session only. They replace the user's own rules.
 //
 // In print mode a tool that must ask ends the turn with no answer (issue #60);
-// a denied one does not. So every kind of action is allowed or denied here.
-// They replace the user's own rules; "strict" would ask even for a read.
-const agyReviewSettings = `{"toolPermission":"request-review","permissions":{"allow":["read_file(*)"],` +
-	`"deny":["write_file(*)","command(*)","read_url(*)","execute_url(*)","mcp(*)"]}}`
+// a denied one does not, so every other kind of action is denied. A read outside
+// root still asks: deny outranks allow, so denying it would deny root too.
+// toolPermission is set because "strict" asks even when an allow rule matches.
+func agyReviewSettings(root string) (string, error) {
+	b, err := json.Marshal(map[string]any{
+		"toolPermission": "request-review",
+		"permissions": map[string][]string{
+			"allow": {"read_file(" + root + ")"},
+			"deny":  {"write_file(*)", "command(*)", "read_url(*)", "execute_url(*)", "mcp(*)"},
+		},
+	})
+	return string(b), err
+}
 
 // agyReviewPreamble goes before the prompt of a review; %s is the checkout.
 const agyReviewPreamble = `The repository is at %s, not in your working directory, which is empty. ` +
-	"Read its files by absolute path. You cannot run commands, write files or use the web.\n\n"
+	"Read its files by absolute path, and nothing outside it. You cannot run commands, write files or use the web.\n\n"
 
 // invokeReview runs agy for a review: the prompt as one stream-json event on
 // stdin, --mode plan, the schema from a file, and the answer from the result
@@ -247,6 +257,13 @@ const agyReviewPreamble = `The repository is at %s, not in your working director
 // The empty scratch directory keeps a reviewed branch's hooks and settings from
 // loading. The caller's working-tree check stays as the backstop.
 func (p *AgyProvider) invokeReview(ctx context.Context, pc core.ProviderConfig, model, prompt string, opts InvokeOptions) (*ProviderResult, error) {
+	if opts.Root == "" {
+		return nil, fmt.Errorf("agy invoke: a review needs the path of the checkout")
+	}
+	settings, err := agyReviewSettings(opts.Root)
+	if err != nil {
+		return nil, fmt.Errorf("agy invoke: %w", err)
+	}
 	prompt = fmt.Sprintf(agyReviewPreamble, opts.Root) + prompt
 	event, err := json.Marshal(map[string]any{"event": "user", "message": map[string]string{"content": prompt}})
 	if err != nil {
@@ -254,7 +271,7 @@ func (p *AgyProvider) invokeReview(ctx context.Context, pc core.ProviderConfig, 
 	}
 	args := []string{
 		"--print=", "--mode", "plan", "--input-format", "stream-json", "--output-format", "stream-json",
-		"--sandbox", "--settings", agyReviewSettings,
+		"--sandbox", "--settings", settings,
 	}
 	if model != "" {
 		args = append(args, "--model", model)
